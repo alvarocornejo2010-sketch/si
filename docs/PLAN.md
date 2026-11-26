@@ -70,8 +70,8 @@ El objetivo es que el sistema vigile solo, con la pestaña cerrada.
 
 ### 1.0 Comprobar que el servidor llega a Binance
 - [x] Herramienta de diagnóstico hecha.
-- [ ] Ejecutar `node tools/check-connectivity.js` en tu ordenador.
-- [ ] Ejecutarlo en el servidor elegido, en la región elegida.
+- [x] Ejecutar `node tools/check-connectivity.js` en tu ordenador: Binance y las cuatro alternativas responden.
+- [x] Ejecutarlo en el servidor elegido, en la región elegida: **Render, Frankfurt, plan gratuito (prueba)**. El primer ciclo descargó y analizó los 8 pares sin errores, así que Binance responde desde esa IP de salida (26 nov 2026). Conviene repetirlo de vez en cuando: la IP puede cambiar.
 
 **Hecho cuando:** sabes qué dirección de Binance responde desde el servidor. Si ninguna, se decide antes de seguir: otra región, otra fuente de datos (Kraken, Coinbase, Bybit, OKX) o un proxy con IP fija. **No se construye más hasta resolver esto.**
 

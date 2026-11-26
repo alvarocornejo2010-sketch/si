@@ -2,7 +2,7 @@
 
 Decisión de alojamiento (Render o Cloudflare), arquitectura del servicio y lo que hay que comprobar antes de contratar nada.
 
-> **Estado: Render elegido; despliegue pendiente.** El servidor ya está construido y probado en local (ver "Cómo ejecutarlo"). Los precios y límites salen de resúmenes de búsqueda de las páginas oficiales: el entorno donde se preparó este documento no podía abrirlas. Verifícalos en las páginas enlazadas al final antes de pagar.
+> **Estado: desplegado en Render (Frankfurt) como PRUEBA en el plan gratuito.** El plan gratuito duerme el servicio tras 15 minutos sin visitas y no tiene disco persistente: sirve para comprobar que funciona, no para vigilar de forma continua. Para eso hace falta el plan de pago con disco (ver `render.yaml`). El servidor ya está construido y probado en local (ver "Cómo ejecutarlo"). Los precios y límites salen de resúmenes de búsqueda de las páginas oficiales: el entorno donde se preparó este documento no podía abrirlas. Verifícalos en las páginas enlazadas al final antes de pagar.
 
 ## Qué tiene que hacer el servidor
 
