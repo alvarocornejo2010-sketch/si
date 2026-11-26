@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Radar de trading</title>
+    <meta name="description" content="Analiza criptomonedas en tiempo real y avisa cuándo entrar, esperar o evitar." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b9560'/%3E%3Cpath d='M16 8l9 15H7z' fill='white'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="css/style.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="top">
+        <div class="brand">
+          <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="8" fill="var(--ink)" />
+            <path d="M9 23V15M16 23V9M23 23V12" stroke="var(--paper)" stroke-width="3.2" stroke-linecap="round" />
+          </svg>
+          <h1 class="brand__name">Radar de trading</h1>
+        </div>
+        <div class="seg" id="tf" role="group" aria-label="Temporalidad de las velas">
+          <button class="seg__btn" type="button" data-tf="15m" aria-pressed="false">15 min</button>
+          <button class="seg__btn" type="button" data-tf="1h" aria-pressed="true">1 h</button>
+          <button class="seg__btn" type="button" data-tf="4h" aria-pressed="false">4 h</button>
+          <button class="seg__btn" type="button" data-tf="1d" aria-pressed="false">1 día</button>
+        </div>
+        <div class="top__actions">
+          <button class="btn btn--primary" type="button" id="btn-alerts" aria-pressed="false">Activar avisos</button>
+          <button class="btn" type="button" id="btn-settings">Ajustes</button>
+        </div>
+      </header>
+
+      <div class="status" role="status" aria-live="off">
+        <span class="dot" id="status-dot" data-state="idle"></span>
+        <span id="status-text">Conectando…</span>
+      </div>
+
+      <div id="banner" hidden></div>
+
+      <main class="layout">
+        <div class="side">
+          <section aria-labelledby="board-title">
+            <h2 class="side__title" id="board-title">Pares vigilados</h2>
+            <div class="panel">
+              <ol class="rows" id="rows"></ol>
+            </div>
+          </section>
+
+          <section aria-labelledby="log-title">
+            <div class="side__head">
+              <h2 class="side__title" id="log-title">Avisos</h2>
+              <button class="btn btn--quiet btn--small" type="button" id="log-clear">Borrar</button>
+            </div>
+            <div class="panel">
+              <ol class="log" id="log" aria-live="polite"></ol>
+            </div>
+          </section>
+        </div>
+
+        <article class="panel detail" id="detail" aria-label="Detalle del par seleccionado">
+          <div id="hero"></div>
+
+          <section class="section">
+            <div class="section__head">
+              <h2 class="section__title">Gráfico</h2>
+              <div class="toggles">
+                <label class="check"><input type="checkbox" id="opt-ma" /> Medias</label>
+                <label class="check"><input type="checkbox" id="opt-bb" /> Bandas de Bollinger</label>
+              </div>
+            </div>
+            <p class="empty" id="chart-empty" hidden>El gráfico aparece en cuanto llegan los datos de este par.</p>
+            <div class="chart" id="chart"></div>
+            <div class="legend" id="chart-legend"></div>
+          </section>
+
+          <div class="cols">
+            <section class="section">
+              <h2 class="section__title">Por qué esta señal</h2>
+              <p class="section__hint" id="factors-hint"></p>
+              <ul class="factors" id="factors"></ul>
+              <div id="blockers"></div>
+            </section>
+
+            <section class="section">
+              <h2 class="section__title" id="plan-title">Plan de operación</h2>
+              <p class="section__hint" id="plan-hint"></p>
+              <div class="ladder" id="ladder"></div>
+              <div class="calc">
+                <label class="field">Capital <input id="capital" type="number" inputmode="decimal" min="0" step="any" /></label>
+                <label class="field">Riesgo por operación (%) <input id="risk" type="number" inputmode="decimal" min="0.1" max="10" step="0.1" /></label>
+              </div>
+              <div class="calc__out" id="calc-out"></div>
+            </section>
+          </div>
+
+          <section class="section">
+            <div class="section__head">
+              <h2 class="section__title">Probar la estrategia en el pasado</h2>
+              <button class="btn" type="button" id="bt-run">Simular</button>
+            </div>
+            <p class="section__hint" id="bt-hint">
+              Aplica las mismas reglas a las velas ya cargadas de este par y esta temporalidad. Descuenta comisiones y deslizamiento.
+            </p>
+            <div id="bt-out"></div>
+          </section>
+        </article>
+      </main>
+
+      <footer class="legal">
+        <p>
+          Radar de trading es una herramienta educativa. Las señales salen de reglas matemáticas aplicadas a precios pasados: no son
+          asesoramiento financiero y no garantizan resultados. Operar con criptomonedas implica riesgo de perder todo el capital.
+          Datos de mercado: API pública de Binance.
+        </p>
+      </footer>
+    </div>
+
+    <dialog class="dialog" id="settings" aria-labelledby="settings-title">
+      <div class="dialog__head">
+        <h2 id="settings-title">Ajustes</h2>
+        <button class="btn btn--small" type="button" id="settings-close">Cerrar</button>
+      </div>
+      <div class="dialog__body">
+        <fieldset class="group">
+          <legend>Pares vigilados</legend>
+          <div class="checks" id="symbol-grid"></div>
+          <div class="add">
+            <label class="field">Añadir otro par de Binance <input id="symbol-add" placeholder="Por ejemplo, AVAXUSDT" autocapitalize="characters" autocomplete="off" /></label>
+            <button class="btn" type="button" id="symbol-add-btn">Añadir</button>
+          </div>
+          <p class="group__hint" id="symbol-msg" role="status"></p>
+        </fieldset>
+
+        <fieldset class="group">
+          <legend>Cuándo entrar</legend>
+          <div class="params">
+            <label class="field">Puntuación mínima <input id="p-enter" type="number" min="20" max="90" step="1" /><small>Más alta, menos señales y más exigentes.</small></label>
+            <label class="field">Stop (en ATR) <input id="p-stop" type="number" min="0.5" max="5" step="0.1" /><small>Distancia hasta el stop.</small></label>
+            <label class="field">Objetivo (en ATR) <input id="p-target" type="number" min="1" max="10" step="0.1" /><small>Distancia hasta el objetivo.</small></label>
+          </div>
+          <p class="group__hint" id="p-rr"></p>
+          <div><button class="btn btn--small" type="button" id="p-reset">Restaurar valores por defecto</button></div>
+        </fieldset>
+
+        <fieldset class="group">
+          <legend>Avisos</legend>
+          <p class="group__hint">Los avisos siempre se ven dentro de la app. Con “Activar avisos” también suenan y llegan como notificación del navegador.</p>
+          <label class="check"><input type="checkbox" id="a-sound" /> Sonido</label>
+          <label class="check"><input type="checkbox" id="a-avoid" /> Avisar también cuando un par pase a Evitar</label>
+          <div><button class="btn btn--small" type="button" id="a-test">Probar aviso</button></div>
+        </fieldset>
+
+        <fieldset class="group">
+          <legend>Datos</legend>
+          <label class="check"><input type="checkbox" id="d-demo" /> Usar datos de demostración (precios simulados)</label>
+          <p class="group__hint">Sirve para probar la app sin conexión. Los precios no son reales: no operes con estas señales.</p>
+        </fieldset>
+      </div>
+    </dialog>
+
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+
+    <script src="vendor/lightweight-charts.standalone.production.js"></script>
+    <script src="js/indicators.js"></script>
+    <script src="js/strategy.js"></script>
+    <script src="js/data.js"></script>
+    <script src="js/chart.js"></script>
+    <script src="js/app.js"></script>
+  </body>
+</html>

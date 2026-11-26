@@ -1,0 +1,14 @@
+{
+  "name": "radar-de-trading",
+  "version": "1.0.0",
+  "description": "Analiza criptomonedas con datos públicos de Binance y avisa cuándo entrar, esperar o evitar.",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
