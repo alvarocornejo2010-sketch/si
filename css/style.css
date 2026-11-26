@@ -1379,6 +1379,24 @@ ol {
   gap: 12px;
 }
 
+/* ───────── Modo servidor: se ocultan los ajustes que solo valen cuando el navegador calcula ───────── */
+
+#server-note {
+  display: none;
+  padding: 10px 14px;
+  border-left: 4px solid var(--accent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+body[data-source='server'] #server-note {
+  display: block;
+}
+
+body[data-source='server'] [data-local-only] {
+  display: none;
+}
+
 /* ───────── Avisos emergentes ───────── */
 
 .toasts {

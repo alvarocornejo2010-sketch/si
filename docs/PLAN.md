@@ -9,7 +9,7 @@ Hoja de ruta para llevar Radar de trading de "analiza con reglas en el navegador
 | Modelos | Aprendizaje automático clásico: regresión logística y árboles potenciados (LightGBM). Sin redes profundas por ahora. |
 | Dónde se procesa | En un servidor, las 24 horas. La web pasa a ser una vista de lo que calcula el servidor. |
 | Temporalidad | Se empieza con velas de **1 hora**. El objetivo es pasar a velas **diarias**. Todo se construye para las dos desde el principio. |
-| Alojamiento | **Propuesta: Render**, con un único servicio siempre encendido. Pendiente de confirmar. Detalle y comparación con Cloudflare en `docs/SERVIDOR.md`. |
+| Alojamiento | **Render**, con un único servicio siempre encendido. Aún sin desplegar. Detalle y comparación con Cloudflare en `docs/SERVIDOR.md`. |
 
 ## Qué cambia con estas decisiones
 
@@ -66,6 +66,8 @@ Hoja de ruta para llevar Radar de trading de "analiza con reglas en el navegador
 
 El objetivo es que el sistema vigile solo, con la pestaña cerrada.
 
+**Estado:** 1.1, 1.2 y 1.3 están construidas y probadas en local con datos simulados (`server/`). Falta comprobar la conectividad desde el servidor real (1.0), probar Telegram con un bot real, anotar los resultados del diario (1.4) y desplegar (1.5).
+
 ### 1.0 Comprobar que el servidor llega a Binance
 - [x] Herramienta de diagnóstico hecha.
 - [ ] Ejecutar `node tools/check-connectivity.js` en tu ordenador.
@@ -74,38 +76,45 @@ El objetivo es que el sistema vigile solo, con la pestaña cerrada.
 **Hecho cuando:** sabes qué dirección de Binance responde desde el servidor. Si ninguna, se decide antes de seguir: otra región, otra fuente de datos (Kraken, Coinbase, Bybit, OKX) o un proxy con IP fija. **No se construye más hasta resolver esto.**
 
 ### 1.1 Vigilante horario
-- [ ] Proceso Node que, poco después del cierre de cada vela (5 segundos tras la hora en punto UTC para 1 h), descarga las velas de cada par y llama a `Models.analyze`: los mismos módulos que usa la web.
-- [ ] Reintentos si la vela cerrada aún no aparece; las velas abiertas se descartan.
-- [ ] Estado en SQLite sobre disco: última señal por par (con el estado de histéresis) y diario de señales.
-- [ ] Idempotente: una clave única (par, temporalidad, vela) evita avisos duplicados tras un reinicio.
-- [ ] Recuperación al arrancar: procesa las velas perdidas mientras estuvo parado, pero solo avisa de las recientes.
-- [ ] Configuración por variables de entorno: pares y temporalidades (`1h` ahora, `1d` después).
+- [x] Proceso Node que, poco después del cierre de cada vela (5 segundos tras la hora en punto UTC para 1 h), descarga las velas de cada par y llama a `Models.analyze`: los mismos módulos que usa la web.
+- [x] Reintentos a los 5, 10, 20, 40 y 60 segundos si la vela cerrada aún no aparece o hay un corte de red; las velas abiertas se descartan.
+- [x] Estado en SQLite sobre disco: última señal por par (con el estado de histéresis) y diario de señales.
+- [x] Idempotente: una clave única (par, temporalidad, vela) evita avisos duplicados tras un reinicio, y la señal, el estado y el aviso se guardan en una sola transacción.
+- [x] Recuperación al arrancar: procesa las velas perdidas mientras estuvo parado (hasta 48), pero solo avisa de las recientes.
+- [x] Configuración por variables de entorno: pares y temporalidades (`1h` ahora, `1d` después). Un valor inválido impide arrancar y se explica.
+- [x] Parada ordenada con `SIGTERM`.
 
-**Hecho cuando:** deja el servicio una noche en local y el diario tiene una fila por par y por hora, sin huecos ni duplicados, incluso tras matarlo y reiniciarlo. Se prueba con Binance simulado.
+**Hecho cuando:** deja el servicio una noche en local y el diario tiene una fila por par y por hora, sin huecos ni duplicados, incluso tras matarlo y reiniciarlo.
+*Probado con Binance simulado y reloj simulado (170 horas, reinicios, parones). Falta una noche real.*
 
 ### 1.2 API de solo lectura y la web como vista
-- [ ] `/health`, `/api/state` (señal y opinión de cada modelo por par) y `/api/signals` (diario).
-- [ ] La web lee del servidor en lugar de calcular en el navegador. El cálculo local queda como modo demo y de desarrollo.
-- [ ] CORS limitado al origen de la web.
+- [x] `/health`, `/api/state` (señal y opinión de cada modelo por par), `/api/signals` (diario), `/api/alerts` y `/api/candles`.
+- [x] La web detecta que la sirve el servidor y lee de él en lugar de calcular en el navegador. El cálculo local sigue disponible (`npm run web` o `?local`).
+- [x] CORS limitado al origen configurado, API de solo lectura y solo se sirven los archivos de la web.
+- [ ] **Proteger el acceso con contraseña.** Hoy la API y la web son públicas: cualquiera con la dirección ve las señales.
 
 **Hecho cuando:** abres la web con el servicio en marcha y ves las mismas señales que registra el diario.
+*Probado en un navegador contra el servidor real: mismas señales que la API, avisos nuevos del servidor como avisos emergentes, y aviso claro si el servidor cae.*
 
 ### 1.3 Avisos por Telegram
-- [ ] Bot de Telegram con el token y el chat en variables de entorno (nunca en el código ni en el repositorio).
-- [ ] Las mismas transiciones que la web (entrada, pierde fuerza, evitar), sin repetir, con modo silencio.
+- [x] Notificador de Telegram con el token y el chat en variables de entorno. El token se elimina de cualquier mensaje de error y nunca sale por la API.
+- [x] Las mismas transiciones que la web (entrada, pierde fuerza y, si se activa, evitar), sin repetir, con reintentos mientras el aviso siga siendo reciente.
+- [ ] Probarlo con un bot real.
+- [ ] Modo silencio (por ejemplo, por la noche).
 
 **Hecho cuando:** recibes el aviso en el móvil con todo cerrado y no llega dos veces el mismo.
 
 ### 1.4 Diario y modo sombra
-- [ ] Guardar con cada señal la puntuación, la opinión de cada modelo y el plan.
+- [x] Guardar con cada señal la puntuación, la opinión de cada modelo y el plan.
 - [ ] Anotar después el resultado real: ¿tocó objetivo, stop o ninguno a tiempo?
 - [ ] **Modo sombra**: un modelo opina y se registra sin influir en la señal. Hoy un modelo con peso 0 simplemente no se consulta.
 
 **Hecho cuando:** para cualquier modelo puedes ver qué dijo en cada vela y qué pasó después.
 
 ### 1.5 Despliegue en Render
-- [ ] `render.yaml` (Blueprint) con el servicio, el disco, la región y las variables de entorno. Los secretos se introducen en el panel de Render.
-- [ ] Comprobación de salud, registros y reinicio automático.
+- [x] `render.yaml` (Blueprint) con el servicio, el disco, la región y las variables de entorno: **borrador sin probar**. Los secretos se introducen en el panel de Render.
+- [x] Ruta `/health` y registros por la salida estándar.
+- [ ] Revisar el Blueprint con Render y desplegar, junto con el usuario.
 - [ ] Copia periódica de la base de datos.
 
 ### 1.6 Opcional: precio en vivo por WebSocket en la web
@@ -283,13 +292,13 @@ Antes de operar con dinero real, revisa las implicaciones legales y fiscales en 
 ## Siguiente paso recomendado
 
 1. **Tú:** ejecuta `node tools/check-connectivity.js` en tu ordenador (1.0). Tarda unos segundos y dice si Binance responde desde tu red.
-2. **Tú:** confirma Render y la región (ver `docs/SERVIDOR.md`).
-3. **Yo:** construyo el vigilante horario con SQLite y la API (1.1 y 1.2) en local, con pruebas y Binance simulado. Después preparo el despliegue (1.5) y lo hacemos juntos.
+2. **Tú:** elige la región (Frankfurt o Singapur) y, si quieres los avisos por Telegram, crea un bot con `@BotFather` (ver `docs/SERVIDOR.md`).
+3. **Juntos:** revisar `render.yaml`, crear el servicio y ejecutar el diagnóstico de conectividad en el servidor (1.0 y 1.5). Es el primer paso que gasta dinero, así que se hace con tu confirmación.
 4. **En paralelo, si llegas a Binance:** descarga el histórico de 1 h y 1 d (2.1) para empezar a medir.
 
 ## Decisiones abiertas
 
-1. ¿Confirmas Render y qué región (Frankfurt o Singapur según tu país)?
+1. ¿Qué región (Frankfurt o Singapur según tu país)? Render está elegido.
 2. ¿Quieres los avisos por Telegram?
 3. ¿Qué pares vigilar al principio (BTC y ETH como mínimo)?
 4. ¿Presupuesto mensual aproximado?

@@ -1,0 +1,36 @@
+# BORRADOR de Blueprint para Render. NO está probado ni desplegado.
+# Se revisa y se despliega junto con el usuario (ver docs/SERVIDOR.md): antes hay que confirmar
+# la región con `node tools/check-connectivity.js` y los precios en la página oficial de Render.
+services:
+  - type: web
+    name: radar-de-trading
+    runtime: node
+    region: frankfurt # Frankfurt o Singapur: se decide tras comprobar desde dónde responde Binance
+    plan: starter # servicio siempre encendido; el plan gratuito se duerme y no sirve para vigilar
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    disk:
+      name: radar-datos
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "22" # hace falta Node 22.13 o superior (SQLite integrado)
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATA_DIR
+        value: /var/data # el disco persistente: aquí vive la base de datos
+      - key: SYMBOLS
+        value: BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,ADAUSDT,DOGEUSDT,LINKUSDT
+      - key: INTERVALS
+        value: 1h
+      - key: ALERT_AVOID
+        value: "false"
+      # Secretos y datos propios: se escriben en el panel de Render, nunca en este archivo.
+      - key: PUBLIC_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false

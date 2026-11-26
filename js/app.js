@@ -164,12 +164,19 @@
   const saveSettings = () => store.set(STORE_KEY, settings);
 
   /** Parámetros de estrategia a partir de los ajustes. */
-  const cfg = () => ({
-    enterScore: settings.params.enterScore,
-    atrStop: settings.params.atrStop,
-    atrTarget: settings.params.atrTarget,
-    riskPct: settings.riskPct,
-  });
+  const cfg = () => {
+    // En modo servidor mandan los umbrales del servidor: son los que produjeron las señales que se muestran.
+    if (state.source === 'server' && state.server && state.server.config) {
+      const c = state.server.config;
+      return { enterScore: c.enterScore, atrStop: c.atrStop, atrTarget: c.atrTarget, riskPct: settings.riskPct };
+    }
+    return {
+      enterScore: settings.params.enterScore,
+      atrStop: settings.params.atrStop,
+      atrTarget: settings.params.atrTarget,
+      riskPct: settings.riskPct,
+    };
+  };
 
   // ───────────────────────── Modelos ─────────────────────────
 
@@ -196,6 +203,16 @@
   buildRegistry();
 
   const hasRemoteActive = () => registry.list().some((e) => e.enabled && e.weight > 0 && e.model.kind === 'remote');
+  const isServer = () => state.source === 'server';
+  const isDemo = () => (isServer() ? !!(state.server && state.server.demo) : settings.demo);
+  const remoteInvolved = (a) => (isServer() ? !!(a.models && a.models.some((m) => m.kind === 'remote' && m.status === 'ok')) : hasRemoteActive());
+  /** Precio actual de un par: el del servidor (modo servidor) o el de la última vela descargada. */
+  const priceOf = (sym) => {
+    const l = state.live[sym];
+    if (l && l.price != null) return l.price;
+    const cs = state.candles[sym];
+    return cs && cs.length ? cs[cs.length - 1].close : null;
+  };
 
   // ───────────────────────── Estado ─────────────────────────
 
@@ -209,6 +226,10 @@
     lastOk: 0,
     nextAt: 0,
     analysisSeq: 0,
+    source: 'local', // 'local' (el navegador calcula) o 'server' (la web es una vista del servidor)
+    server: null, // { config, lastCycle, demo }
+    live: {}, // símbolo -> { price, change24 } (modo servidor)
+    lastAlertId: 0,
     refreshing: false,
     generation: 0,
     connection: { state: 'idle', details: [] },
@@ -233,6 +254,7 @@
   }
 
   async function refresh({ full = false } = {}) {
+    if (isServer()) return refreshFromServer();
     if (state.refreshing) return;
     state.refreshing = true;
     const generation = state.generation;
@@ -308,10 +330,131 @@
 
   /** Recalcula con otros parámetros o modelos sin lanzar avisos (solo fija la nueva referencia). */
   async function reanalyzeSilently() {
+    if (isServer()) return; // en modo servidor el análisis lo hace el servidor
     state.alertState = {};
     state.backtest = null;
     await analyzeAll({ withAlerts: false, generation: state.generation });
     renderAll();
+  }
+
+  // ───────────────────────── Modo servidor ─────────────────────────
+  // Si la web la sirve el servidor de Radar de trading, no calcula nada: muestra lo que el servidor
+  // ha analizado al cierre de cada vela y los avisos que ha generado.
+
+  async function getJson(path, timeoutMs = 8000) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(path, { signal: ctrl.signal, headers: { Accept: 'application/json' } });
+      if (!res.ok) {
+        let msg = `El servidor respondió ${res.status}`;
+        try {
+          const b = await res.json();
+          if (b && b.error) msg = b.error;
+        } catch (_) {
+          /* sin cuerpo JSON */
+        }
+        throw Object.assign(new Error(msg), { status: res.status });
+      }
+      return await res.json();
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('El servidor no respondió a tiempo');
+      if (e instanceof TypeError) throw new Error('No hay conexión con el servidor'); // el navegador solo dice "Failed to fetch"
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Vuelca la respuesta de /api/state en el estado de la web. Devuelve true si hay algún análisis. */
+  function applyServerState(st) {
+    state.server = { config: st.config, lastCycle: st.lastCycle, demo: st.demo };
+    settings.symbols = st.config.symbols.slice();
+    if (!st.config.intervals.includes(settings.interval)) settings.interval = st.config.intervals[0];
+    if (!settings.symbols.includes(state.selected)) {
+      state.selected = settings.symbols[0];
+      settings.selected = state.selected;
+    }
+    let any = false;
+    for (const sym of settings.symbols) {
+      const pair = st.pairs && st.pairs[sym] && st.pairs[sym][settings.interval];
+      if (!pair) {
+        delete state.analysis[sym];
+        delete state.live[sym];
+        continue;
+      }
+      any = true;
+      const prev = state.analysis[sym] && state.analysis[sym].signal;
+      if (prev && prev !== pair.signal) state.flash.add(sym);
+      state.analysis[sym] = pair;
+      state.live[sym] = { price: pair.livePrice, change24: pair.change24 };
+    }
+    for (const k of Object.keys(state.analysis)) if (!settings.symbols.includes(k)) delete state.analysis[k];
+    return any;
+  }
+
+  /** Descarga las velas del par (todas, o solo las últimas si ya hay) para el gráfico y el simulador. */
+  async function loadServerCandles(sym, generation) {
+    const have = state.candles[sym];
+    const since = have && have.length > 3 ? have[have.length - 3].time : 0;
+    const out = await getJson(`/api/candles?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(settings.interval)}${since ? `&since=${since}` : ''}`);
+    if (generation !== state.generation) return;
+    const fresh = out.candles.map((c) => ({ time: c[0], open: c[1], high: c[2], low: c[3], close: c[4], volume: c[5], closed: !!c[6] }));
+    state.candles[sym] = since ? MarketData.mergeCandles(have, fresh).slice(-CANDLES_MAX) : fresh;
+  }
+
+  const ALERT_SIGNAL = { entry: 'ENTRAR', exit: 'ESPERAR', avoid: 'EVITAR' };
+
+  /** Avisos del servidor: rellena el historial y avisa de los nuevos (con sonido y notificación si están activados). */
+  async function loadServerAlerts(generation) {
+    const { alerts } = await getJson('/api/alerts?limit=50');
+    if (generation !== state.generation) return;
+    const shown = alerts.filter((a) => a.status !== 'suppressed'); // los antiguos que el servidor no envió no se enseñan
+    const fresh = shown.filter((a) => a.id > state.lastAlertId).reverse(); // del más antiguo al más nuevo
+    const first = state.lastAlertId === 0;
+    state.log = shown.map((a) => ({ t: a.createdAt, symbol: a.symbol, event: a.event, signal: a.signal || ALERT_SIGNAL[a.event], title: a.title, body: a.body, demo: a.title.startsWith('[Demo]') }));
+    if (alerts.length) state.lastAlertId = Math.max(state.lastAlertId, ...alerts.map((a) => a.id));
+    else state.lastAlertId = state.lastAlertId || 0.5; // distingue "ya cargado, sin avisos" de "primera carga"
+    if (!first) for (const a of fresh) deliver({ signal: a.signal || ALERT_SIGNAL[a.event], title: a.title, body: a.body, symbol: a.symbol }, a.event, settings.alerts.enabled);
+  }
+
+  async function refreshFromServer() {
+    if (state.refreshing) return;
+    state.refreshing = true;
+    const generation = state.generation;
+    renderStatus();
+    let waiting = false;
+    try {
+      const st = await getJson('/api/state');
+      if (generation !== state.generation) return;
+      waiting = !applyServerState(st);
+      state.connection = { state: 'live', details: [] };
+      state.lastOk = Date.now();
+      renderAll(); // lo ya conocido primero; luego velas y avisos
+      await Promise.allSettled([loadServerCandles(state.selected, generation), loadServerAlerts(generation)]);
+    } catch (e) {
+      if (generation !== state.generation) return;
+      state.connection = { state: 'error', details: [e.message] };
+    } finally {
+      if (generation === state.generation) state.refreshing = false;
+    }
+    if (generation !== state.generation) return;
+    state.nextAt = Date.now() + (waiting ? 5000 : REFRESH_MS);
+    renderAll();
+  }
+
+  /** ¿Sirve esta página el servidor de Radar de trading? Si es así, pasa a modo servidor. */
+  async function detectServer() {
+    if (location.protocol === 'file:' || /[?&]local\b/.test(location.search)) return false;
+    try {
+      const st = await getJson('/api/state', 2500);
+      if (!st || !st.config || !st.pairs) return false;
+      state.source = 'server';
+      applyServerState(st);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   // ───────────────────────── Avisos ─────────────────────────
@@ -466,7 +609,7 @@
   // ───────────────────────── Pintado: lista ─────────────────────────
 
   function scaleHTML(score, big) {
-    const enter = settings.params.enterScore;
+    const enter = cfg().enterScore;
     const avoid = Strategy.DEFAULTS.avoidScore;
     const pos = (v) => (((clamp(v, -100, 100) + 100) / 200) * 100).toFixed(2);
     let h =
@@ -488,6 +631,7 @@
   }
 
   function change24(sym) {
+    if (state.live[sym]) return state.live[sym].change24;
     const cs = state.candles[sym];
     if (!cs || cs.length < 3) return null;
     const bars = Math.round(86400 / MarketData.INTERVAL_SEC[settings.interval]);
@@ -499,12 +643,12 @@
   function rowHTML(sym) {
     const a = state.analysis[sym];
     const err = state.errors[sym];
-    const cs = state.candles[sym];
+    const livePrice = priceOf(sym);
     const selected = sym === state.selected;
     const name = `<span class="row__pair">${esc(pretty(sym))}</span>`;
     const flash = state.flash.has(sym) ? ' row--flash' : '';
 
-    if (err && !cs) {
+    if (err && livePrice == null) {
       return (
         `<li><div class="row row--static">` +
         `<span class="row__icon"></span><span class="row__name">${name}</span><span class="row__price">–</span>` +
@@ -512,14 +656,14 @@
         `</div></li>`
       );
     }
-    if (!cs || !a) {
+    if (livePrice == null || !a) {
       return (
         `<li><button class="row" type="button" data-symbol="${esc(sym)}" aria-pressed="${selected}">` +
-        `<span class="row__icon"></span><span class="row__name">${name}<span class="row__word">Cargando…</span></span><span class="row__price">–</span>` +
+        `<span class="row__icon"></span><span class="row__name">${name}<span class="row__word">${isServer() ? 'Esperando análisis' : 'Cargando…'}</span></span><span class="row__price">–</span>` +
         `<span class="row__msg"></span></button></li>`
       );
     }
-    const price = cs[cs.length - 1].close;
+    const price = livePrice;
     const chg = change24(sym);
     const chgCls = chg > 0 ? ' row__chg--up' : chg < 0 ? ' row__chg--down' : '';
     if (a.noModels) {
@@ -561,16 +705,16 @@
   function renderHero() {
     const sym = state.selected;
     const a = state.analysis[sym];
-    const cs = state.candles[sym];
-    const demoTag = settings.demo ? '<span class="tag">Datos simulados</span>' : '';
-    if (!cs || !a) {
+    const livePrice = priceOf(sym);
+    const demoTag = isDemo() ? '<span class="tag">Datos simulados</span>' : '';
+    if (livePrice == null || !a) {
       const err = state.errors[sym];
       $('hero').innerHTML =
         `<div class="decision"><div class="decision__top"><h2 class="decision__pair">${esc(pretty(sym))}</h2></div>` +
-        `<p class="decision__why">${err ? esc(err.msg) : 'Analizando el mercado…'}</p></div>`;
+        `<p class="decision__why">${err ? esc(err.msg) : isServer() ? 'El servidor aún no ha analizado este par. Se actualizará solo.' : 'Analizando el mercado…'}</p></div>`;
       return;
     }
-    const price = cs[cs.length - 1].close;
+    const price = livePrice;
     const chg = change24(sym);
     const chgCls = chg > 0 ? ' decision__chg--up' : chg < 0 ? ' decision__chg--down' : '';
     if (a.insufficient) {
@@ -583,7 +727,7 @@
     const sec = MarketData.INTERVAL_SEC[settings.interval];
     const ageText =
       (a.age === 1 ? 'desde la última vela' : a.age >= 200 ? 'hace más de 200 velas' : `desde hace ${a.age} velas`) +
-      (hasRemoteActive() && a.age > 1 ? ' (según los modelos locales)' : '');
+      (remoteInvolved(a) && a.age > 1 ? ' (según los modelos locales)' : '');
     const agreeFact =
       a.ensemble && a.ensemble.total > 1 ? `<div><dt>Modelos de acuerdo</dt><dd>${a.ensemble.agree} de ${a.ensemble.total}</dd></div>` : '';
     const stale =
@@ -657,7 +801,7 @@
     } else if (a.ensemble.total === 1) {
       cons.textContent = failed
         ? `El consenso (${fmtSigned(a.score)}) sale de un solo modelo.${failNote}`
-        : `Con un solo modelo, el consenso es su propia opinión (${fmtSigned(a.score)}). Puedes añadir más en Gestionar modelos.`;
+        : `Con un solo modelo, el consenso es su propia opinión (${fmtSigned(a.score)}).${isServer() ? '' : ' Puedes añadir más en Gestionar modelos.'}`;
     } else {
       cons.textContent = `Consenso ${fmtSigned(a.score)} de 100: ${a.ensemble.agree} de ${a.ensemble.total} modelos coinciden en la dirección. Cada opinión pesa según su peso y su confianza.${failNote}`;
     }
@@ -701,8 +845,7 @@
       return;
     }
     // Los niveles se calculan sobre el precio actual: es el que pagarías al entrar ahora.
-    const cs = state.candles[sym];
-    const p = Strategy.makePlan(cs[cs.length - 1].close, a.values.atr, cfg());
+    const p = Strategy.makePlan(priceOf(sym) ?? a.price, a.values.atr, cfg());
     const enter = a.signal === 'ENTRAR';
     $('plan-title').textContent = enter ? 'Plan de operación' : 'Así sería una operación ahora';
     $('plan-hint').textContent = enter
@@ -747,7 +890,7 @@
       priceChart.setView(settings.view);
     }
     const ind = Strategy.indicators(cs);
-    priceChart.show({ key: `${sym}:${settings.interval}:${settings.demo}`, candles: cs, ind });
+    priceChart.show({ key: `${state.source}:${sym}:${settings.interval}:${settings.demo}`, candles: cs, ind });
     if (!state.backtest) priceChart.setMarkers([]);
     renderLegend();
   }
@@ -843,6 +986,24 @@
     const text = $('status-text');
     const c = state.connection;
     const left = Math.max(0, Math.round((state.nextAt - Date.now()) / 1000));
+    if (isServer()) {
+      const a = state.analysis[state.selected];
+      const sec = MarketData.INTERVAL_SEC[settings.interval];
+      if (state.refreshing) {
+        dot.dataset.state = 'live';
+        text.textContent = 'Actualizando…';
+      } else if (c.state === 'error') {
+        dot.dataset.state = 'error';
+        text.textContent = `Sin conexión con el servidor. Reintentando en ${left} s.`;
+      } else if (isDemo()) {
+        dot.dataset.state = 'demo';
+        text.textContent = 'El servidor usa datos simulados.';
+      } else {
+        dot.dataset.state = 'live';
+        text.textContent = a ? `Conectado al servidor. Última vela analizada hace ${ago((a.time + sec) * 1000).replace('hace ', '')}.` : 'Conectado al servidor. Esperando el primer análisis…';
+      }
+      return;
+    }
     if (state.refreshing) {
       dot.dataset.state = settings.demo ? 'demo' : c.state === 'error' ? 'error' : 'live';
       text.textContent = 'Actualizando…';
@@ -864,6 +1025,27 @@
   function renderBanner() {
     const el = $('banner');
     const c = state.connection;
+    if (isServer()) {
+      const lc = state.server && state.server.lastCycle;
+      const list = (items) => (items && items.length ? `<p class="notice__details">${items.map(esc).join('<br>')}</p>` : '');
+      if (c.state === 'error') {
+        el.hidden = false;
+        el.innerHTML =
+          `<div class="notice notice--error"><p class="notice__text"><strong>No se pudo conectar con el servidor.</strong> Se muestran los últimos datos recibidos, que pueden estar desactualizados.</p>` +
+          `<div class="notice__actions"><button class="btn" type="button" id="banner-retry">Reintentar</button></div>${list(c.details)}</div>`;
+      } else if (isDemo()) {
+        el.hidden = false;
+        el.innerHTML = `<div class="notice"><p class="notice__text"><strong>El servidor usa precios simulados.</strong> Sirven para probar, pero no reflejan el mercado real. No operes con estas señales.</p></div>`;
+      } else if (lc && lc.failed > 0) {
+        el.hidden = false;
+        el.innerHTML =
+          `<div class="notice notice--error"><p class="notice__text"><strong>El servidor tiene problemas para obtener datos de mercado.</strong> Las señales pueden estar desactualizadas.</p>${list(lc.errors)}</div>`;
+      } else {
+        el.hidden = true;
+        el.innerHTML = '';
+      }
+      return;
+    }
     if (settings.demo) {
       el.hidden = false;
       el.innerHTML =
@@ -908,7 +1090,12 @@
     $('risk').value = settings.riskPct;
     $('opt-ma').checked = settings.view.ma;
     $('opt-bb').checked = settings.view.bb;
-    document.querySelectorAll('#tf [data-tf]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tf === settings.interval)));
+    document.body.dataset.source = state.source;
+    const allowed = isServer() && state.server ? state.server.config.intervals : null;
+    document.querySelectorAll('#tf [data-tf]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.tf === settings.interval));
+      b.hidden = !!allowed && !allowed.includes(b.dataset.tf); // en modo servidor, solo las temporalidades que vigila
+    });
   }
 
   function renderAll() {
@@ -1082,6 +1269,7 @@
     state.analysis = {};
     state.errors = {};
     state.alertState = {};
+    state.live = {};
     state.connection = { state: 'idle', details: [] };
     clearBacktest();
   }
@@ -1100,6 +1288,16 @@
     renderFactors();
     renderPlan();
     renderChart();
+    if (isServer()) {
+      loadServerCandles(sym, state.generation)
+        .then(() => {
+          if (state.selected === sym) {
+            renderChart();
+            renderPlan();
+          }
+        })
+        .catch(() => {});
+    }
     if (window.matchMedia('(max-width: 960px)').matches) {
       const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       $('detail').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
@@ -1304,11 +1502,12 @@
     if (!state.refreshing && state.nextAt && Date.now() >= state.nextAt && !document.hidden) refresh();
   }
 
-  function init() {
+  async function init() {
     renderInputs();
     renderAlertsButton();
     renderAll();
     bind();
+    if (await detectServer()) renderInputs();
     refresh({ full: true });
     setInterval(tick, 1000);
   }

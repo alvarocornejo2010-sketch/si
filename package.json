@@ -5,10 +5,12 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test test/*.test.js"
+    "start": "node server/index.js",
+    "start:demo": "DATA_SOURCE=demo node server/index.js",
+    "web": "node server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.13"
   }
 }

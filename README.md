@@ -1,6 +1,11 @@
 # Radar de trading
 
-Aplicación web que vigila criptomonedas con datos públicos de Binance y te dice, para cada par, si toca **Entrar**, **Esperar** o **Evitar**. Avisa en pantalla, con sonido y con notificación del navegador cuando una señal cambia.
+Vigila criptomonedas con datos públicos de Binance y te dice, para cada par, si toca **Entrar**, **Esperar** o **Evitar**. Avisa en pantalla, con sonido y con notificación del navegador cuando una señal cambia, y por Telegram si lo configuras.
+
+Funciona de dos formas:
+
+- **Servidor** (`npm start`): un proceso vigila 24 horas, analiza al cierre de cada vela, guarda un diario de señales y manda los avisos. La web es una vista de lo que calcula el servidor.
+- **Solo web** (`npm run web`, o abriendo `index.html`): el navegador descarga los datos y calcula todo, pero solo vigila con la pestaña abierta.
 
 No necesita cuenta, clave de API ni instalar dependencias.
 
@@ -16,17 +21,26 @@ La app combina las opiniones de varios **modelos**: hoy las reglas de tendencia 
 
 ## Cómo usarla
 
-Necesitas [Node.js](https://nodejs.org) 18 o superior.
+Necesitas [Node.js](https://nodejs.org) **22.13 o superior** (el servidor usa la base de datos SQLite que trae Node; mostrará un aviso de que es una función experimental).
 
 ```bash
 npm start
 ```
 
-Abre <http://localhost:8080>.
+Abre <http://localhost:8080>. La web detecta que la sirve el servidor y pasa sola a **modo servidor**: no calcula nada, muestra lo que el servidor ha analizado y sus avisos.
 
-También puedes abrir `index.html` con doble clic, pero así el navegador no deja activar las notificaciones del sistema (solo funcionan desde `localhost` o `https`). El sonido y los avisos en pantalla funcionan igual.
+Otras formas de arrancarlo:
 
-Para cambiar el puerto: `PORT=3000 npm start`.
+```bash
+npm run start:demo   # servidor con precios simulados, para probar sin Binance
+npm run web          # solo la web, sin servidor: el navegador calcula todo
+```
+
+Con la web abierta desde el servidor, añade `?local` a la dirección para forzar el cálculo en el navegador.
+
+También puedes abrir `index.html` con doble clic (modo solo web), pero así el navegador no deja activar las notificaciones del sistema (solo funcionan desde `localhost` o `https`). El sonido y los avisos en pantalla funcionan igual.
+
+La configuración del servidor (pares, temporalidades, Telegram, puerto…) se hace con variables de entorno: ver `docs/SERVIDOR.md`. Para cambiar el puerto: `PORT=3000 npm start`.
 
 ### Qué verás
 
@@ -126,7 +140,9 @@ js/local-models.js  Aquí se registran modelos locales en JavaScript (opcional)
 models/             Servidor de modelo de ejemplo en Python (plantilla)
 tools/              Exportador de dataset para entrenar y diagnóstico de conectividad
 docs/               Plan de desarrollo y guía de modelos
-server.js           Servidor estático sin dependencias
+server/             Servidor: vigilante horario, API de lectura, base de datos SQLite y avisos por Telegram
+server.js           Servidor mínimo que solo sirve la web (npm run web)
+render.yaml         Borrador del despliegue en Render (sin probar)
 test/               Pruebas unitarias
 vendor/             TradingView Lightweight Charts (Apache-2.0) y la fuente Archivo (SIL OFL)
 ```
@@ -139,7 +155,7 @@ El código de `js/indicators.js`, `js/strategy.js` y `js/data.js` funciona tanto
 npm test
 ```
 
-Cubren los indicadores y las features (incluida una comprobación de que **ninguno mira al futuro**), la puntuación y los bloqueos, el tamaño de posición, la lógica de avisos, la contabilidad exacta del simulador (objetivo = +2R, stop = −1R, huecos, comisiones), que la etiqueta de entrenamiento coincide con el resultado del simulador, el consenso de modelos (fallos, tiempos y vetos), que un modelo no se aplica a una temporalidad para la que no está entrenado, la descarga de datos, el diagnóstico de conectividad y la comunicación real con el servidor Python de ejemplo (esta última se omite si no hay `python3`).
+Cubren el servidor (el vigilante con reloj simulado: una fila por hora sin huecos ni duplicados, recuperación tras un parón, reinicios, avisos y reintentos; la base de datos; la API, incluida la seguridad de las rutas; el planificador y la configuración), los indicadores y las features (incluida una comprobación de que **ninguno mira al futuro**), la puntuación y los bloqueos, el tamaño de posición, la lógica de avisos, la contabilidad exacta del simulador (objetivo = +2R, stop = −1R, huecos, comisiones), que la etiqueta de entrenamiento coincide con el resultado del simulador, el consenso de modelos (fallos, tiempos y vetos), que un modelo no se aplica a una temporalidad para la que no está entrenado, la descarga de datos, el diagnóstico de conectividad y la comunicación real con el servidor Python de ejemplo (esta última se omite si no hay `python3`).
 
 ## Qué sigue
 

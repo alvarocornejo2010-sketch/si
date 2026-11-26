@@ -2,7 +2,7 @@
 
 Decisión de alojamiento (Render o Cloudflare), arquitectura del servicio y lo que hay que comprobar antes de contratar nada.
 
-> **Estado: propuesta, pendiente de confirmar.** Los precios y límites salen de resúmenes de búsqueda de las páginas oficiales: el entorno donde se preparó este documento no podía abrirlas. Verifícalos en las páginas enlazadas al final antes de pagar.
+> **Estado: Render elegido; despliegue pendiente.** El servidor ya está construido y probado en local (ver "Cómo ejecutarlo"). Los precios y límites salen de resúmenes de búsqueda de las páginas oficiales: el entorno donde se preparó este documento no podía abrirlas. Verifícalos en las páginas enlazadas al final antes de pagar.
 
 ## Qué tiene que hacer el servidor
 
@@ -122,6 +122,65 @@ Marca cada punto en las páginas oficiales:
 2. Una cuenta de Render con método de pago.
 3. Para los avisos: crear un bot de Telegram hablando con `@BotFather` y guardar el token (nunca en el repositorio ni en el chat).
 4. Los pares que quieres vigilar.
+
+## Cómo ejecutarlo
+
+```bash
+npm start            # servidor completo con datos de Binance
+npm run start:demo   # con precios simulados, sin conexión a Binance
+```
+
+Al arrancar descarga las velas, analiza la última vela cerrada de cada par y queda esperando al siguiente cierre (5 segundos después de la hora en punto, UTC). Si el mercado aún no ha publicado la vela, o hay un corte de red, reintenta a los 5, 10, 20, 40 y 60 segundos. Si estuvo parado, al volver procesa las velas perdidas (hasta 48) pero solo avisa de las recientes. Al recibir `SIGTERM` (Render lo manda en cada despliegue) termina el ciclo en curso y se cierra ordenadamente.
+
+### Variables de entorno
+
+| Variable | Por defecto | Qué hace |
+|---|---|---|
+| `PORT` | `8080` | Puerto (Render lo define solo) |
+| `HOST` | `127.0.0.1` (`0.0.0.0` en Render) | Interfaz en la que escucha |
+| `DATA_DIR` | `./data` | Carpeta de la base de datos SQLite. En Render, el disco persistente |
+| `SYMBOLS` | BTC, ETH, SOL, BNB, XRP, ADA, DOGE, LINK (contra USDT) | Pares a vigilar, separados por comas (máximo 30) |
+| `INTERVALS` | `1h` | Temporalidades: `15m`, `1h`, `4h`, `1d` |
+| `DATA_SOURCE` | `binance` | `binance` o `demo` (precios simulados) |
+| `ENTER_SCORE`, `ATR_STOP`, `ATR_TARGET` | `45`, `1.5`, `3` | Umbral de entrada y distancias de stop y objetivo |
+| `ALERT_AVOID` | `false` | Avisar también cuando un par pasa a Evitar. Desactivado porque la señal oscila cerca del umbral y por Telegram sería ruido |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | vacío | Avisos por Telegram. Hacen falta los dos |
+| `PUBLIC_URL` | vacío | Dirección pública; se añade como enlace a los avisos de Telegram |
+| `REMOTE_MODELS` | vacío | Servidores de modelos remotos, en JSON (ver `docs/MODELOS.md`) |
+| `CYCLE_DELAY_SEC` | `5` | Segundos de cortesía tras el cierre de la vela |
+| `LIVE_REFRESH_SEC` | `60` | Cada cuánto actualiza el precio en vivo (`0` lo desactiva) |
+| `CORS_ORIGIN` | vacío | Origen autorizado si la web se aloja en otro sitio |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error` |
+
+Un valor inválido hace que el servidor no arranque y explique todos los errores a la vez.
+
+### Rutas
+
+Todas son de solo lectura. La web se sirve desde `/`.
+
+| Ruta | Devuelve |
+|---|---|
+| `/health` | Estado del servicio y resumen del último ciclo (la usa Render para comprobar que está vivo) |
+| `/api/state` | Última señal de cada par, con la opinión de cada modelo y el precio en vivo |
+| `/api/signals` | Diario de señales (`symbol`, `interval`, `limit`, `before`) |
+| `/api/alerts` | Avisos generados (`limit`, `after`) |
+| `/api/candles` | Velas de un par (`symbol`, `interval`, `limit`, `since`) |
+
+La API es pública: no tiene contraseña. No expone claves ni acepta órdenes, pero cualquiera que conozca la dirección puede ver las señales. Proteger el acceso es un paso pendiente.
+
+### Qué se guarda
+
+En SQLite, dentro de `DATA_DIR`:
+
+- **Diario de señales**: una fila por par, temporalidad y vela cerrada, con la puntuación, el plan y la opinión de cada modelo.
+- **Estado de los avisos por par**: para que la histéresis sobreviva a un reinicio.
+- **Avisos**: con su estado (`local`, `pending`, `sent`, `failed`, `suppressed`). Los antiguos que no llegaron a enviarse se marcan `suppressed`, no se envían tarde.
+
+Copia esa carpeta de vez en cuando. En Render, el disco persistente no se borra al desplegar, pero conviene tener una copia aparte.
+
+### Despliegue en Render
+
+`render.yaml` es un **borrador sin probar**: define un servicio de pago pequeño, el disco de 1 GB, la región y las variables. Se revisa y se despliega junto con el usuario después de comprobar la conectividad y los precios. Los secretos (token de Telegram) se escriben en el panel de Render, no en el archivo.
 
 ## Fuentes consultadas
 

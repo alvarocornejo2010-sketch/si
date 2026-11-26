@@ -98,6 +98,18 @@ python3 models/example_server.py --port 8765
 4. Pon el `VERSION` de tu modelo (por ejemplo, un hash o la fecha de entrenamiento). Cambia al reentrenar y así la caché no mezcla modelos.
 5. En la app: **Ajustes, Modelos, Dirección** `http://localhost:8765`, **Añadir**.
 
+### Usarlo desde el servidor
+
+En el servidor (`npm start`) los modelos remotos se configuran con la variable de entorno `REMOTE_MODELS`, una lista en JSON:
+
+```bash
+REMOTE_MODELS='[{"id":"xgb-1h","name":"XGBoost 1 h","url":"http://localhost:8765","version":"3","weight":1,"intervals":["1h"]}]' npm start
+```
+
+`id` (minúsculas, números y guiones) y `url` son obligatorios; `weight` va de 0 a 5 (por defecto 1). Con `intervals` el modelo solo se consulta para esas temporalidades. El servidor consulta cada modelo una vez por par y por vela cerrada; si falla o tarda más de 4 segundos, esa vela se analiza sin él y el diario lo registra. Un modelo con peso 0 no se consulta.
+
+Cuidado con la URL: puede llevar claves. No se muestra en `/api/state` ni en `/health`, pero sí está en la variable de entorno.
+
 El modelo de ejemplo **no está entrenado**: es una combinación lineal fija para demostrar la conexión. No lo uses para decidir.
 
 Probar a mano:

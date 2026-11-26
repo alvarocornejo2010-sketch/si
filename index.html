@@ -49,7 +49,7 @@
           <section aria-labelledby="log-title">
             <div class="side__head">
               <h2 class="side__title" id="log-title">Avisos</h2>
-              <button class="btn btn--quiet btn--small" type="button" id="log-clear">Borrar</button>
+              <button class="btn btn--quiet btn--small" type="button" id="log-clear" data-local-only>Borrar</button>
             </div>
             <div class="panel">
               <ol class="log" id="log" aria-live="polite"></ol>
@@ -63,7 +63,7 @@
           <section class="section" aria-labelledby="models-title">
             <div class="section__head">
               <h2 class="section__title" id="models-title">Qué opina cada modelo</h2>
-              <button class="btn btn--small" type="button" id="models-manage">Gestionar modelos</button>
+              <button class="btn btn--small" type="button" id="models-manage" data-local-only>Gestionar modelos</button>
             </div>
             <ul class="models" id="models"></ul>
             <p class="models__consensus" id="models-consensus"></p>
@@ -130,7 +130,8 @@
         <button class="btn btn--small" type="button" id="settings-close">Cerrar</button>
       </div>
       <div class="dialog__body">
-        <fieldset class="group">
+        <p class="group__hint" id="server-note">Estás viendo lo que calcula el servidor. Los pares, los umbrales y los modelos se configuran allí (variables de entorno); aquí solo se ajustan los avisos de este navegador.</p>
+        <fieldset class="group" data-local-only>
           <legend>Pares vigilados</legend>
           <div class="checks" id="symbol-grid"></div>
           <div class="add">
@@ -140,7 +141,7 @@
           <p class="group__hint" id="symbol-msg" role="status"></p>
         </fieldset>
 
-        <fieldset class="group">
+        <fieldset class="group" data-local-only>
           <legend>Cuándo entrar</legend>
           <div class="params">
             <label class="field">Puntuación mínima <input id="p-enter" type="number" min="20" max="90" step="1" /><small>Más alta, menos señales y más exigentes.</small></label>
@@ -151,7 +152,7 @@
           <div><button class="btn btn--small" type="button" id="p-reset">Restaurar valores por defecto</button></div>
         </fieldset>
 
-        <fieldset class="group">
+        <fieldset class="group" data-local-only>
           <legend>Modelos</legend>
           <p class="group__hint">Un modelo es un servicio que recibe las velas y devuelve una puntuación de −100 a +100. El consenso combina todos los activos y los filtros de riesgo pueden vetar la entrada. Formato en docs/MODELOS.md.</p>
           <div class="model-list" id="model-list"></div>
@@ -167,11 +168,11 @@
           <legend>Avisos</legend>
           <p class="group__hint">Los avisos siempre se ven dentro de la app. Con “Activar avisos” también suenan y llegan como notificación del navegador.</p>
           <label class="check"><input type="checkbox" id="a-sound" /> Sonido</label>
-          <label class="check"><input type="checkbox" id="a-avoid" /> Avisar también cuando un par pase a Evitar</label>
+          <label class="check" data-local-only><input type="checkbox" id="a-avoid" /> Avisar también cuando un par pase a Evitar</label>
           <div><button class="btn btn--small" type="button" id="a-test">Probar aviso</button></div>
         </fieldset>
 
-        <fieldset class="group">
+        <fieldset class="group" data-local-only>
           <legend>Datos</legend>
           <label class="check"><input type="checkbox" id="d-demo" /> Usar datos de demostración (precios simulados)</label>
           <p class="group__hint">Sirve para probar la app sin conexión. Los precios no son reales: no operes con estas señales.</p>
