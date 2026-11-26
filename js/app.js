@@ -124,6 +124,7 @@
         name: String(r.name || r.id).slice(0, 40),
         url: String(r.url).slice(0, 300),
         version: String(r.version || 'remoto').slice(0, 20),
+        intervals: Models.normalizeIntervals(r.intervals),
         weight: num(r.weight, 0, 5, 1),
         enabled: r.enabled !== false,
       }));
@@ -186,7 +187,7 @@
     }
     for (const r of settings.models.remote) {
       try {
-        registry.register(Models.remoteModel({ id: r.id, name: r.name, url: r.url, version: r.version }), { weight: r.weight, enabled: r.enabled });
+        registry.register(Models.remoteModel({ id: r.id, name: r.name, url: r.url, version: r.version, intervals: r.intervals }), { weight: r.weight, enabled: r.enabled });
       } catch (_) {
         /* dirección inválida guardada: se ignora */
       }
@@ -605,6 +606,10 @@
       `</dl></div>`;
   }
 
+  /** ", solo 1 h" si el modelo está entrenado para temporalidades concretas. */
+  const intervalsList = (m) => (m.intervals || []).map((i) => TF_LABEL[i] || i).join(' y ');
+  const intervalsText = (m) => (m.intervals && m.intervals.length ? `, solo ${intervalsList(m)}` : '');
+
   const MODEL_STATUS_TEXT = {
     timeout: 'No respondió a tiempo.',
     insufficient: 'Necesita más velas de las disponibles.',
@@ -615,7 +620,10 @@
     const meta = `${kind}, versión ${m.version}${m.weight !== 1 ? `, peso ${fmtNum(m.weight, 1)}` : ''}`;
     const name = `<span class="model__name">${esc(m.name)}<span class="model__meta">${esc(meta)}</span></span>`;
     if (m.status !== 'ok') {
-      const why = MODEL_STATUS_TEXT[m.status] || `No disponible: ${m.error || 'error'}`;
+      const why =
+        m.status === 'not-applicable'
+          ? `No aplica a velas de ${TF_LABEL[settings.interval] || settings.interval}: solo está entrenado para velas de ${intervalsList(m)}.`
+          : MODEL_STATUS_TEXT[m.status] || `No disponible: ${m.error || 'error'}`;
       return `<li class="model model--off">${name}<span class="model__off">${esc(why)}</span></li>`;
     }
     const w = Math.round(Math.abs(m.score) / 2);
@@ -775,7 +783,7 @@
     }
     let res;
     try {
-      res = Strategy.backtest(cs, cfg(), { scorer: Models.syncScorer(registry) });
+      res = Strategy.backtest(cs, cfg(), { scorer: Models.syncScorer(registry, { interval: settings.interval }) });
     } catch (e) {
       out.innerHTML = `<p class="section__hint">No se pudo simular: ${esc(e.message)}</p>`;
       state.backtest = null;
@@ -965,13 +973,13 @@
         const st = settings.models.local[m.id] || { enabled: true, weight: m.defaultWeight ?? 1 };
         return (
           `<div class="mrow"><label class="check"><input type="checkbox" data-model-enable="${esc(m.id)}" ${st.enabled ? 'checked' : ''}> ` +
-          `<span class="mrow__title">${esc(m.name || m.id)}<span class="mrow__sub">local, versión ${esc(m.version || '1')}</span></span></label>` +
+          `<span class="mrow__title">${esc(m.name || m.id)}<span class="mrow__sub">local, versión ${esc(m.version || '1')}${esc(intervalsText(m))}</span></span></label>` +
           `<label class="mrow__w">Peso <input type="number" min="0" max="5" step="0.5" value="${st.weight}" data-model-weight="${esc(m.id)}"></label></div>`
         );
       }),
       ...settings.models.remote.map(
         (m) =>
-          `<div class="mrow"><div class="mrow__main"><label class="check"><input type="checkbox" data-model-enable="${esc(m.id)}" ${m.enabled ? 'checked' : ''}> <span class="mrow__title">${esc(m.name)}<span class="mrow__sub">remoto, versión ${esc(m.version)}</span></span></label>` +
+          `<div class="mrow"><div class="mrow__main"><label class="check"><input type="checkbox" data-model-enable="${esc(m.id)}" ${m.enabled ? 'checked' : ''}> <span class="mrow__title">${esc(m.name)}<span class="mrow__sub">remoto, versión ${esc(m.version)}${esc(intervalsText(m))}</span></span></label>` +
           `<span class="mrow__url">${esc(m.url)}</span><span class="mrow__status" data-model-status="${esc(m.id)}" role="status"></span></div>` +
           `<label class="mrow__w">Peso <input type="number" min="0" max="5" step="0.5" value="${m.weight}" data-model-weight="${esc(m.id)}"></label>` +
           `<div class="mrow__btns"><button class="btn btn--small" type="button" data-model-test="${esc(m.id)}">Probar</button>` +
@@ -1022,6 +1030,7 @@
         name,
         url: url.replace(/\/+$/, ''),
         version: String((h && h.version) || 'remoto').slice(0, 20),
+        intervals: Models.normalizeIntervals(h && h.intervals),
         weight: 1,
         enabled: true,
       });

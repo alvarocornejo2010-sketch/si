@@ -9,6 +9,7 @@
  *     version: '1',               // cambia cuando reentrenas
  *     kind: 'local' | 'remote',
  *     minCandles: 200,            // velas mínimas que necesita
+ *     intervals?: ['1h'],         // temporalidades para las que está entrenado (por defecto, todas)
  *     predict(ctx) -> opinión | Promise<opinión>
  *   }
  *
@@ -78,6 +79,16 @@
     const agree = score === 0 ? 0 : ok.filter((o) => o.score * score > 0).length;
     return { score, confidence: wSum > 0 ? cSum / wSum : 0, agree, total: ok.length };
   }
+
+  /** Lista de temporalidades válidas ("15m", "1h", "4h", "1d"...) o undefined si no se restringe. */
+  function normalizeIntervals(list) {
+    if (!Array.isArray(list)) return undefined;
+    const ok = [...new Set(list.map(String).filter((x) => /^[0-9]{1,2}[mhdw]$/.test(x)))];
+    return ok.length ? ok : undefined;
+  }
+
+  /** ¿Se puede usar este modelo con velas de esa temporalidad? Un modelo entrenado con 1 h no vale para 1 d. */
+  const appliesTo = (model, interval) => !Array.isArray(model.intervals) || !model.intervals.length || !interval || model.intervals.includes(interval);
 
   // ───────────────────────── Registro ─────────────────────────
 
@@ -164,7 +175,7 @@
    *   GET  {url}/health   ->  { ok, name?, version? }
    * Ver docs/MODELOS.md para el formato exacto de la petición.
    */
-  function remoteModel({ id, name, url, version = 'remoto', timeoutMs = 4000, windowCandles = 300, fetchImpl }) {
+  function remoteModel({ id, name, url, version = 'remoto', intervals, timeoutMs = 4000, windowCandles = 300, fetchImpl }) {
     if (!/^https?:\/\//i.test(url || '')) throw new Error('La dirección del modelo debe empezar por http:// o https://');
     const base = url.replace(/\/+$/, '');
     const doFetch = fetchImpl || (typeof fetch !== 'undefined' ? fetch.bind(globalThis) : null);
@@ -174,6 +185,7 @@
       version,
       kind: 'remote',
       url: base,
+      intervals: normalizeIntervals(intervals),
       minCandles: MIN_CANDLES,
       async predict(ctx) {
         if (!ctx.features) throw new Error('No hay features para esta vela');
@@ -227,7 +239,8 @@
 
   async function runModel(entry, ctx, { timeoutMs, cache }) {
     const m = entry.model;
-    const base = { id: m.id, name: m.name, version: m.version, kind: m.kind || 'local', weight: entry.weight };
+    const base = { id: m.id, name: m.name, version: m.version, kind: m.kind || 'local', weight: entry.weight, intervals: m.intervals };
+    if (!appliesTo(m, ctx.interval)) return { ...base, status: 'not-applicable' };
     if (ctx.index + 1 < (m.minCandles || 0)) return { ...base, status: 'insufficient' };
 
     const key = m.kind === 'remote' && cache ? `${m.id}@${m.version}|${ctx.symbol}|${ctx.interval}|${ctx.candles[ctx.index].time}` : null;
@@ -253,8 +266,10 @@
    * Si un modelo local es asíncrono: en modo estricto lanza un error (el simulador no puede
    * usarlo); en modo `lenient` lo ignora (así se calcula la antigüedad sin romper el análisis).
    */
-  function syncScorer(registry, { lenient = false } = {}) {
-    const entries = registry.list().filter((e) => e.enabled && e.weight > 0 && e.model.kind !== 'remote');
+  function syncScorer(registry, { lenient = false, interval } = {}) {
+    const entries = registry
+      .list()
+      .filter((e) => e.enabled && e.weight > 0 && e.model.kind !== 'remote' && appliesTo(e.model, interval));
     return (ind, candles, i, cfg) => {
       const rules = Strategy.scoreAt(ind, candles, i, cfg);
       if (!rules) return null;
@@ -306,7 +321,7 @@
     }
     const score = Math.round(ens.score);
     const signal = Strategy.decide(score, rules.blockers, cfg);
-    const scorer = syncScorer(registry, { lenient: true });
+    const scorer = syncScorer(registry, { lenient: true, interval });
     return {
       ...rules,
       score,
@@ -320,5 +335,5 @@
     };
   }
 
-  return { CONTRACT, validateOpinion, combine, createRegistry, rulesModel, remoteModel, syncScorer, analyze, makeCtx, withTimeout };
+  return { CONTRACT, validateOpinion, combine, createRegistry, rulesModel, remoteModel, syncScorer, analyze, makeCtx, withTimeout, normalizeIntervals, appliesTo };
 });

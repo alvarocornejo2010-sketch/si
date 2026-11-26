@@ -79,6 +79,26 @@ test('servidor de ejemplo: rechaza versiones de contrato o de features distintas
   assert.equal(bad.status, 400);
 });
 
+test('servidor de ejemplo: con --intervals declara en /health las temporalidades del modelo', { skip: !hasPython }, async () => {
+  const p2 = port + 1;
+  const second = spawn('python3', [path.join(__dirname, '..', 'models', 'example_server.py'), '--port', String(p2), '--intervals', '1h, 1d'], { stdio: 'ignore' });
+  try {
+    let body;
+    for (let i = 0; i < 50 && !body; i++) {
+      try {
+        body = await (await fetch(`http://127.0.0.1:${p2}/health`)).json();
+      } catch (_) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    assert.deepEqual(body.intervals, ['1h', '1d']);
+    // Sin la opción, el modelo no restringe temporalidades.
+    assert.equal((await (await fetch(`${url}/health`)).json()).intervals, undefined);
+  } finally {
+    second.kill();
+  }
+});
+
 test('servidor de ejemplo: parar', { skip: !hasPython }, () => {
   if (child) child.kill();
 });

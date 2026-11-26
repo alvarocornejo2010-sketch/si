@@ -26,6 +26,8 @@ CONTRACT = 1
 FEATURES_VERSION = 1  # debe coincidir con js/features.js
 NAME = "Ejemplo (no entrenado)"
 VERSION = "0.1"
+# Temporalidades para las que está entrenado tu modelo. None = todas. La app no lo aplicará a otras.
+INTERVALS = None
 
 
 def clip(x, lo, hi):
@@ -76,7 +78,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.split("?")[0] == "/health":
-            self._send(200, {"ok": True, "name": NAME, "version": VERSION, "contract": CONTRACT, "featuresVersion": FEATURES_VERSION})
+            health = {"ok": True, "name": NAME, "version": VERSION, "contract": CONTRACT, "featuresVersion": FEATURES_VERSION}
+            if INTERVALS:
+                health["intervals"] = INTERVALS
+            self._send(200, health)
         else:
             self._send(404, {"error": "no encontrado"})
 
@@ -105,7 +110,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--intervals", help="temporalidades del modelo separadas por comas, por ejemplo 1h o 1h,1d")
     args = parser.parse_args()
+    global INTERVALS
+    if args.intervals:
+        INTERVALS = [x.strip() for x in args.intervals.split(",") if x.strip()]
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Modelo de ejemplo en http://{args.host}:{args.port}  (Ctrl+C para parar)")
     try:

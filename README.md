@@ -10,7 +10,8 @@ No necesita cuenta, clave de API ni instalar dependencias.
 
 La app combina las opiniones de varios **modelos**: hoy las reglas de tendencia incluidas, y cualquier modelo que añadas después (un servidor Python con tu modelo entrenado, uno de TensorFlow.js u otro). El consenso se calcula a partir de todos y los filtros de riesgo pueden vetar la entrada.
 
-- **`docs/PLAN.md`**: hoja de ruta por fases (tiempo real, servicio 24 horas, evaluación honesta, primeros modelos, riesgo, operar con dinero), con la condición para dar cada paso por hecho.
+- **`docs/PLAN.md`**: hoja de ruta por fases (servidor por horas, evaluación honesta, modelos de aprendizaje automático clásico, velas diarias, riesgo, operar con dinero), con la condición para dar cada paso por hecho.
+- **`docs/SERVIDOR.md`**: dónde y cómo ejecutarlo en un servidor (Render frente a Cloudflare), costes orientativos y el riesgo del bloqueo de Binance por ubicación.
 - **`docs/MODELOS.md`**: cómo añadir un modelo, el formato exacto de las peticiones, las features y cómo generar el dataset para entrenar.
 
 ## Cómo usarla
@@ -39,6 +40,12 @@ Para cambiar el puerto: `PORT=3000 npm start`.
 ### Si Binance no responde
 
 La app prueba tres servidores (`data-api.binance.vision`, `api.binance.com`, `api.binance.us`). Si ninguno responde, lo dice y te ofrece reintentar. Binance está bloqueado en algunos países y redes.
+
+Para saber qué responde desde tu red (y, más adelante, desde el servidor), ejecuta:
+
+```bash
+node tools/check-connectivity.js
+```
 
 Hay un **modo demo** (Ajustes, o el botón del aviso) con precios simulados para probar la interfaz. Está señalado en todas partes: banner, etiqueta y prefijo `[Demo]` en los avisos. Nunca operes con esas señales.
 
@@ -117,7 +124,7 @@ js/chart.js         Gráficos
 js/app.js           Interfaz
 js/local-models.js  Aquí se registran modelos locales en JavaScript (opcional)
 models/             Servidor de modelo de ejemplo en Python (plantilla)
-tools/              Exportador de dataset para entrenar
+tools/              Exportador de dataset para entrenar y diagnóstico de conectividad
 docs/               Plan de desarrollo y guía de modelos
 server.js           Servidor estático sin dependencias
 test/               Pruebas unitarias
@@ -132,7 +139,7 @@ El código de `js/indicators.js`, `js/strategy.js` y `js/data.js` funciona tanto
 npm test
 ```
 
-Cubren los indicadores y las features (incluida una comprobación de que **ninguno mira al futuro**), la puntuación y los bloqueos, el tamaño de posición, la lógica de avisos, la contabilidad exacta del simulador (objetivo = +2R, stop = −1R, huecos, comisiones), que la etiqueta de entrenamiento coincide con el resultado del simulador, el consenso de modelos (fallos, tiempos y vetos), la descarga de datos y la comunicación real con el servidor Python de ejemplo (esta última se omite si no hay `python3`).
+Cubren los indicadores y las features (incluida una comprobación de que **ninguno mira al futuro**), la puntuación y los bloqueos, el tamaño de posición, la lógica de avisos, la contabilidad exacta del simulador (objetivo = +2R, stop = −1R, huecos, comisiones), que la etiqueta de entrenamiento coincide con el resultado del simulador, el consenso de modelos (fallos, tiempos y vetos), que un modelo no se aplica a una temporalidad para la que no está entrenado, la descarga de datos, el diagnóstico de conectividad y la comunicación real con el servidor Python de ejemplo (esta última se omite si no hay `python3`).
 
 ## Qué sigue
 

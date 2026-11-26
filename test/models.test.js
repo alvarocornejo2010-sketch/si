@@ -255,3 +255,53 @@ test('remoteModel: el mensaje de error del servidor llega a la interfaz', async 
   assert.equal(op.status, 'error');
   assert.match(op.error, /HTTP 400: versión de features 7 no soportada/);
 });
+
+// ─────────────────────────── temporalidades ───────────────────────────
+
+test('un modelo entrenado para una temporalidad no se aplica a otra', async () => {
+  const cs = candles();
+  const diario = local('diario', 100, 1, { intervals: ['1d'] });
+  const reg = registryWith([Models.rulesModel], [diario]);
+  const en1h = await Models.analyze(reg, { symbol: 'X', interval: '1h', candles: cs, cfg: {} });
+  const m1h = en1h.models.find((m) => m.id === 'diario');
+  assert.equal(m1h.status, 'not-applicable');
+  assert.deepEqual(m1h.intervals, ['1d']);
+  assert.equal(en1h.ensemble.total, 1, 'no cuenta en el consenso');
+  assert.equal(en1h.score, Strategy.analyze(cs, {}).score);
+
+  const en1d = await Models.analyze(reg, { symbol: 'X', interval: '1d', candles: cs, cfg: {} });
+  assert.equal(en1d.models.find((m) => m.id === 'diario').status, 'ok');
+  assert.equal(en1d.ensemble.total, 2);
+});
+
+test('un modelo remoto no recibe peticiones de una temporalidad que no le corresponde', async () => {
+  const cs = candles();
+  const srv = fakeServer(() => ({ body: { score: 50 } }));
+  const remote = Models.remoteModel({ id: 'rem', url: 'http://x', fetchImpl: srv.fetchImpl, intervals: ['1h'] });
+  const reg = registryWith([remote]);
+  await Models.analyze(reg, { symbol: 'X', interval: '1d', candles: cs, cfg: {}, cache: new Map() });
+  assert.equal(srv.calls.length, 0, 'no se llama al servidor');
+  await Models.analyze(reg, { symbol: 'X', interval: '1h', candles: cs, cfg: {}, cache: new Map() });
+  assert.equal(srv.calls.length, 1);
+});
+
+test('el simulador también respeta la temporalidad de los modelos locales', () => {
+  const cs = trendCandles(900, { drift: 0.0002, noise: 0.015, seed: 31 });
+  const euforico = local('euforico', 100, 1, { intervals: ['1d'] });
+  const reg = registryWith([Models.rulesModel], [euforico]);
+  const como1h = Strategy.backtest(cs, {}, { scorer: Models.syncScorer(reg, { interval: '1h' }) });
+  const solo = Strategy.backtest(cs, {});
+  assert.deepEqual(como1h.stats, solo.stats, 'en 1 h el modelo diario no participa');
+  const como1d = Strategy.backtest(cs, {}, { scorer: Models.syncScorer(reg, { interval: '1d' }) });
+  assert.notDeepEqual(como1d.stats, solo.stats, 'en 1 d sí participa');
+});
+
+test('normalizeIntervals: acepta solo temporalidades con forma válida', () => {
+  assert.deepEqual(Models.normalizeIntervals(['1h', '1d', '1h', 'raro', '<x>']), ['1h', '1d']);
+  assert.equal(Models.normalizeIntervals([]), undefined);
+  assert.equal(Models.normalizeIntervals('1h'), undefined);
+  assert.equal(Models.normalizeIntervals(undefined), undefined);
+  assert.equal(Models.appliesTo({}, '1h'), true);
+  assert.equal(Models.appliesTo({ intervals: ['1d'] }, '1h'), false);
+  assert.equal(Models.appliesTo({ intervals: ['1d'] }, undefined), true, 'sin temporalidad conocida no se descarta');
+});

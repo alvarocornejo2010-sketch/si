@@ -33,6 +33,15 @@ Un modelo que falla, no responde en 4 segundos o devuelve algo inválido **se de
 | `confidence` | no | De 0 a 1: cuánto se fía el propio modelo. Por defecto 0,5. Con 0 el modelo no cuenta. |
 | `reasons` | no | Hasta 8 motivos `{label, detail}` que se muestran en pantalla. Opcional pero muy útil. |
 
+## Temporalidades: un modelo, un tamaño de vela
+
+Un modelo se entrena con velas de un tamaño concreto (1 hora, 1 día...). Aplicarlo a otro da resultados sin sentido: los rangos, el ruido y el coste relativo de operar son distintos. Por eso un modelo puede declarar las temporalidades para las que está entrenado:
+
+- Un modelo **local** lo hace con `intervals: ['1h']`.
+- Un modelo **remoto** lo declara en `/health` con `"intervals": ["1h"]`; la app lo guarda al añadirlo.
+
+Si falta, el modelo se considera válido para todas. Si la temporalidad que se analiza no está en la lista, la app **no lo consulta** (ni siquiera hace la petición), lo muestra como "No aplica" y no cuenta en el consenso ni en el simulador. Valores válidos: `15m`, `1h`, `4h`, `1d`.
+
 ## Opción A: modelo remoto por HTTP (recomendada para Python)
 
 Tu servidor expone dos rutas. La app las llama desde el navegador.
@@ -40,10 +49,10 @@ Tu servidor expone dos rutas. La app las llama desde el navegador.
 ### `GET /health`
 
 ```json
-{ "ok": true, "name": "Mi modelo", "version": "3", "contract": 1, "featuresVersion": 1 }
+{ "ok": true, "name": "Mi modelo", "version": "3", "contract": 1, "featuresVersion": 1, "intervals": ["1h"] }
 ```
 
-La app lo usa al añadir el modelo (y con el botón **Probar**). Rechaza el modelo si `contract` o `featuresVersion` no coinciden con los de la app.
+La app lo usa al añadir el modelo (y con el botón **Probar**). Rechaza el modelo si `contract` o `featuresVersion` no coinciden con los de la app. `intervals` es opcional (ver arriba).
 
 ### `POST /predict`
 
@@ -107,6 +116,7 @@ window.Radar.registerModel({
   name: 'Mi modelo',
   version: '1',
   minCandles: 200,
+  intervals: ['1h'],       // opcional: solo se usa con velas de 1 h
   async predict(ctx) {     // puede ser síncrono o devolver una Promise
     const f = ctx.features; // vector de js/features.js
     return { score: 0, confidence: 0.5 };
@@ -117,6 +127,20 @@ window.Radar.registerModel({
 `ctx` contiene `symbol`, `interval`, `candles`, `index` (la vela cerrada analizada), `ind` (indicadores), `features` y `rules` (la puntuación de las reglas de tendencia).
 
 El peso y la activación se gestionan en **Ajustes, Modelos**. El simulador solo puede usar modelos **síncronos**; los asíncronos funcionan en vivo.
+
+## Modelos de aprendizaje automático clásico
+
+Para regresión logística y árboles potenciados (LightGBM, XGBoost, scikit-learn) hay dos formas de servirlos. La segunda es la que sigue el plan (`docs/PLAN.md`, fase 3.6).
+
+| | Servidor Python remoto | Exportado a JSON y ejecutado en el servicio |
+|---|---|---|
+| Disponible | Ya (contrato de este documento) | Pendiente (fase 3.6) |
+| Piezas en producción | Un servicio más, con Python | Ninguna más: lo ejecuta el servicio Node |
+| Coste y latencia | Otro servicio y una petición por par y por vela | Sin coste extra ni red |
+| Riesgo | Un servicio más que puede caerse | Que Python y JavaScript den resultados distintos: se evita con una prueba de paridad |
+| Cuándo usarlo | Para probar rápido o con modelos que no se pueden exportar | Para producción con los modelos clásicos |
+
+En los dos casos el modelo se entrena igual: dataset de `tools/export-dataset.js`, validación temporal con hueco y calibración (ver más abajo).
 
 ## Features (versión 1)
 
@@ -176,3 +200,4 @@ Si tu modelo devuelve la probabilidad `p` de que se alcance el objetivo, convié
 3. **Versiona.** Cada modelo lleva `version`; cambia al reentrenar.
 4. **Un backtest bonito no basta.** Se valida fuera de muestra, tras costes y en varios pares (ver `docs/PLAN.md`).
 5. **Los filtros de riesgo no se tocan para que un modelo "funcione".**
+6. **Un modelo por temporalidad.** Declara `intervals` y no reutilices un modelo de 1 h con velas diarias.
