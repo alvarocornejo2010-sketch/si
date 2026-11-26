@@ -87,7 +87,8 @@
     const errors = [];
     for (let k = 0; k < HOSTS.length; k++) {
       const idx = (preferredHost + k) % HOSTS.length;
-      const url = `${HOSTS[idx]}/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+      const end = Number.isFinite(opts.endTime) ? `&endTime=${Math.floor(opts.endTime)}` : '';
+      const url = `${HOSTS[idx]}/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}${end}`;
       try {
         const rows = await fetchJson(url, opts.timeoutMs || 8000, fetchImpl);
         preferredHost = idx;
@@ -98,6 +99,25 @@
       }
     }
     throw Object.assign(new Error('No se pudo conectar con Binance'), { code: 'network', details: errors });
+  }
+
+  /**
+   * Historial largo: encadena peticiones hacia atrás (Binance da como máximo 1000 velas por
+   * llamada). Devuelve las `total` velas más recientes, en orden y sin duplicados.
+   */
+  async function fetchHistory(symbol, interval, total, opts = {}) {
+    let out = [];
+    let endTime = opts.endTime;
+    while (out.length < total) {
+      const want = Math.min(1000, total - out.length);
+      const batch = await fetchKlines(symbol, interval, want, { ...opts, endTime });
+      if (!batch.length) break;
+      out = batch.concat(out);
+      endTime = batch[0].time * 1000 - 1;
+      if (opts.onProgress) opts.onProgress(out.length, total);
+      if (batch.length < want) break; // no hay más historial
+    }
+    return out.slice(-total);
   }
 
   // ───────────────────────── Modo demo (precios simulados) ─────────────────────────
@@ -219,6 +239,7 @@
     parseKlines,
     mergeCandles,
     fetchKlines,
+    fetchHistory,
     demoKlines,
     resetDemo,
     DemoSeries,

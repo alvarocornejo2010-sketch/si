@@ -101,3 +101,36 @@ test('demo: avanzar el reloj cierra la vela y abre la siguiente sin cambiar el p
   const i = after.findIndex((c) => c.time === before[10].time);
   assert.equal(after[i].close, before[10].close, 'el histórico cerrado no cambia');
 });
+
+test('fetchHistory: encadena peticiones hacia atrás y devuelve las velas en orden y sin duplicados', async () => {
+  const sec = 3600;
+  const total = 2500;
+  const base = Math.ceil(1_700_000_000 / sec) * sec; // inicio de la serie, alineado a la cuadrícula horaria
+  const lastOpen = base + (total - 1) * sec;
+  const calls = [];
+  const fetchStub = async (url) => {
+    const u = new URL(url);
+    calls.push({ limit: +u.searchParams.get('limit'), endTime: u.searchParams.get('endTime') });
+    const limit = +u.searchParams.get('limit');
+    const endMs = u.searchParams.get('endTime') ? +u.searchParams.get('endTime') : (lastOpen + sec) * 1000 - 1;
+    const rows = [];
+    for (let k = limit - 1; k >= 0; k--) {
+      // vela que termina como mucho en endMs
+      const open = Math.floor((endMs + 1) / 1000 / sec) * sec - (k + 1) * sec;
+      if (open < base) continue;
+      rows.push([open * 1000, '1', '2', '0.5', '1.5', '10', (open + sec) * 1000 - 1, '0', 1, '0', '0', '0']);
+    }
+    return { ok: true, status: 200, json: async () => rows };
+  };
+  const out = await MD.fetchHistory('BTCUSDT', '1h', total, { fetch: fetchStub, now: (lastOpen + sec) * 1000 });
+  assert.equal(out.length, total);
+  assert.ok(calls.length >= 3 && calls[0].endTime === null && calls[1].endTime !== null);
+  for (let i = 1; i < out.length; i++) assert.equal(out[i].time - out[i - 1].time, sec, 'hueco o duplicado en la posición ' + i);
+  assert.equal(out[out.length - 1].time, lastOpen);
+});
+
+test('fetchHistory: si el exchange no tiene tanto historial devuelve lo que haya', async () => {
+  const fetchStub = async () => ({ ok: true, status: 200, json: async () => [row(1_700_000_000_000, 1, 2, 1, 1.5, 1, 1_700_003_599_999)] });
+  const out = await MD.fetchHistory('BTCUSDT', '1h', 5000, { fetch: fetchStub });
+  assert.equal(out.length, 1);
+});

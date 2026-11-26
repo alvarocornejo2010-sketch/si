@@ -60,6 +60,15 @@
         <article class="panel detail" id="detail" aria-label="Detalle del par seleccionado">
           <div id="hero"></div>
 
+          <section class="section" aria-labelledby="models-title">
+            <div class="section__head">
+              <h2 class="section__title" id="models-title">Qué opina cada modelo</h2>
+              <button class="btn btn--small" type="button" id="models-manage">Gestionar modelos</button>
+            </div>
+            <ul class="models" id="models"></ul>
+            <p class="models__consensus" id="models-consensus"></p>
+          </section>
+
           <section class="section">
             <div class="section__head">
               <h2 class="section__title">Gráfico</h2>
@@ -143,6 +152,18 @@
         </fieldset>
 
         <fieldset class="group">
+          <legend>Modelos</legend>
+          <p class="group__hint">Un modelo es un servicio que recibe las velas y devuelve una puntuación de −100 a +100. El consenso combina todos los activos y los filtros de riesgo pueden vetar la entrada. Formato en docs/MODELOS.md.</p>
+          <div class="model-list" id="model-list"></div>
+          <div class="add add--model">
+            <label class="field">Nombre (opcional) <input id="model-name" placeholder="Mi modelo" autocomplete="off" /></label>
+            <label class="field">Dirección <input id="model-url" placeholder="http://localhost:8765" inputmode="url" autocomplete="off" /></label>
+            <button class="btn" type="button" id="model-add">Añadir</button>
+          </div>
+          <p class="group__hint" id="model-msg" role="status"></p>
+        </fieldset>
+
+        <fieldset class="group">
           <legend>Avisos</legend>
           <p class="group__hint">Los avisos siempre se ven dentro de la app. Con “Activar avisos” también suenan y llegan como notificación del navegador.</p>
           <label class="check"><input type="checkbox" id="a-sound" /> Sonido</label>
@@ -163,8 +184,11 @@
     <script src="vendor/lightweight-charts.standalone.production.js"></script>
     <script src="js/indicators.js"></script>
     <script src="js/strategy.js"></script>
+    <script src="js/features.js"></script>
+    <script src="js/models.js"></script>
     <script src="js/data.js"></script>
     <script src="js/chart.js"></script>
     <script src="js/app.js"></script>
+    <script src="js/local-models.js"></script>
   </body>
 </html>

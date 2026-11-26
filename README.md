@@ -6,6 +6,13 @@ No necesita cuenta, clave de API ni instalar dependencias.
 
 > **Importante.** Es una herramienta educativa. Las señales salen de reglas matemáticas aplicadas a precios pasados: no son asesoramiento financiero y no garantizan resultados. Los parámetros por defecto son valores convencionales, **no están optimizados ni validados con dinero real**. Usa el simulador de la app para ver cómo se habría comportado en el pasado, y no arriesgues dinero que no puedas perder.
 
+## Modelos y plan de desarrollo
+
+La app combina las opiniones de varios **modelos**: hoy las reglas de tendencia incluidas, y cualquier modelo que añadas después (un servidor Python con tu modelo entrenado, uno de TensorFlow.js u otro). El consenso se calcula a partir de todos y los filtros de riesgo pueden vetar la entrada.
+
+- **`docs/PLAN.md`**: hoja de ruta por fases (tiempo real, servicio 24 horas, evaluación honesta, primeros modelos, riesgo, operar con dinero), con la condición para dar cada paso por hecho.
+- **`docs/MODELOS.md`**: cómo añadir un modelo, el formato exacto de las peticiones, las features y cómo generar el dataset para entrenar.
+
 ## Cómo usarla
 
 Necesitas [Node.js](https://nodejs.org) 18 o superior.
@@ -26,6 +33,7 @@ Para cambiar el puerto: `PORT=3000 npm start`.
 - **Detalle del par**: la decisión en grande, la explicación factor por factor, el gráfico (velas, medias, Bollinger, RSI y MACD) y el plan de operación.
 - **Plan de operación**: precio de entrada (el actual), stop y objetivo, más una calculadora que te dice cuánto comprar para arriesgar solo un porcentaje de tu capital (sin apalancamiento).
 - **Simulador**: aplica las mismas reglas a las velas cargadas y compara con comprar y mantener.
+- **Qué opina cada modelo**: la opinión, la confianza y el consenso. Se gestionan en Ajustes, Modelos.
 - **Avisos**: historial de los últimos 50.
 
 ### Si Binance no responde
@@ -35,6 +43,8 @@ La app prueba tres servidores (`data-api.binance.vision`, `api.binance.com`, `ap
 Hay un **modo demo** (Ajustes, o el botón del aviso) con precios simulados para probar la interfaz. Está señalado en todas partes: banner, etiqueta y prefijo `[Demo]` en los avisos. Nunca operes con esas señales.
 
 ## Cómo decide
+
+Esto describe las **reglas de tendencia**, el modelo incluido en la app. Si añades más modelos, sus opiniones se combinan con esta (ver `docs/MODELOS.md`) y los bloqueos de abajo siguen vetando la entrada.
 
 Cada vela **cerrada** recibe una puntuación de −100 a +100 sumando seis factores:
 
@@ -79,7 +89,7 @@ Pulsa **Activar avisos** para que además suene un tono y llegue una notificaci�
 
 ## El simulador
 
-Reproduce la estrategia sobre las velas cargadas (hasta 1.000; las primeras 200 se usan para calentar los indicadores):
+Reproduce la estrategia (reglas más los modelos locales síncronos; los modelos remotos no se pueden simular) sobre las velas cargadas (hasta 1.000; las primeras 200 se usan para calentar los indicadores):
 
 - Entra a la **apertura de la vela siguiente** a la señal, nunca en el mismo cierre.
 - Vigila stop y objetivo dentro de cada vela. Si caben los dos en la misma vela, asume que saltó el stop (lo más prudente). Si hay un hueco que salta el stop, ejecuta al precio de apertura, peor que el stop.
@@ -99,10 +109,16 @@ Todo se guarda en tu navegador (`localStorage`): pares vigilados (hasta 20, pued
 index.html          Página
 css/style.css       Estilos (claro y oscuro automáticos)
 js/indicators.js    EMA, RSI, MACD, Bollinger, ATR, ADX
-js/strategy.js      Puntuación, señales, plan, tamaño de posición, simulador, lógica de avisos
-js/data.js          Binance (con servidores alternativos) y datos de demostración
+js/strategy.js      Reglas de tendencia, filtros de riesgo, decisión, plan, simulador, lógica de avisos
+js/features.js      Features y etiquetas para modelos (versionadas)
+js/models.js        Contrato de modelos, registro, consenso y adaptador remoto
+js/data.js          Binance (servidores alternativos, historial largo) y datos de demostración
 js/chart.js         Gráficos
 js/app.js           Interfaz
+js/local-models.js  Aquí se registran modelos locales en JavaScript (opcional)
+models/             Servidor de modelo de ejemplo en Python (plantilla)
+tools/              Exportador de dataset para entrenar
+docs/               Plan de desarrollo y guía de modelos
 server.js           Servidor estático sin dependencias
 test/               Pruebas unitarias
 vendor/             TradingView Lightweight Charts (Apache-2.0) y la fuente Archivo (SIL OFL)
@@ -116,10 +132,8 @@ El código de `js/indicators.js`, `js/strategy.js` y `js/data.js` funciona tanto
 npm test
 ```
 
-Cubren los indicadores (incluida una comprobación de que **ninguno mira al futuro**), la puntuación y los bloqueos, el tamaño de posición, la lógica de avisos, la contabilidad exacta del simulador (objetivo = +2R, stop = −1R, huecos, comisiones) y la descarga de datos con servidores alternativos.
+Cubren los indicadores y las features (incluida una comprobación de que **ninguno mira al futuro**), la puntuación y los bloqueos, el tamaño de posición, la lógica de avisos, la contabilidad exacta del simulador (objetivo = +2R, stop = −1R, huecos, comisiones), que la etiqueta de entrenamiento coincide con el resultado del simulador, el consenso de modelos (fallos, tiempos y vetos), la descarga de datos y la comunicación real con el servidor Python de ejemplo (esta última se omite si no hay `python3`).
 
-## Ideas para ampliar
+## Qué sigue
 
-- Avisos por Telegram o correo desde un servidor que vigile 24 horas, para no depender de la pestaña abierta.
-- Confirmación en varias temporalidades (por ejemplo, exigir tendencia alcista en 4 h para entrar en 1 h).
-- Otros mercados (acciones, divisas) añadiendo un proveedor de datos en `js/data.js`.
+Consulta `docs/PLAN.md`. El siguiente paso recomendado es recibir las velas por WebSocket y, después, un servicio que vigile 24 horas con avisos por Telegram.

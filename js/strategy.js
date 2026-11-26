@@ -69,6 +69,49 @@
   const stateOf = (points) => (points > 0 ? 'bull' : points < 0 ? 'bear' : 'neutral');
 
   /**
+   * Filtros de riesgo: condiciones que impiden ENTRAR aunque la puntuación sea alta.
+   * Son independientes de los modelos: vetan igual venga el score de donde venga.
+   */
+  function filtersAt(ind, candles, i, userCfg) {
+    const cfg = { ...DEFAULTS, ...userCfg };
+    const close = candles[i].close;
+    const ema200 = ind.ema200[i];
+    const ema20 = ind.ema20[i];
+    const rsi = ind.rsi[i];
+    const atr = ind.atr[i];
+    if ([ema200, ema20, rsi, atr].some((x) => x === undefined || Number.isNaN(x)) || !(atr > 0)) return null;
+    const blockers = [];
+    if (cfg.requireMajorTrend && !(close > ema200)) {
+      blockers.push('El precio está bajo la media de 200: no se compra contra la tendencia de fondo.');
+    }
+    if (rsi >= cfg.rsiOverbought) {
+      blockers.push(`RSI en ${rsi.toFixed(0)}: sobrecompra. Entrar ahora es perseguir el precio.`);
+    }
+    const extension = (close - ema20) / atr;
+    if (extension > cfg.maxExtensionAtr) {
+      blockers.push(`El precio está ${extension.toFixed(1)} ATR por encima de su media: mejor esperar un retroceso.`);
+    }
+    return { blockers, extension };
+  }
+
+  /** Convierte una puntuación (de las reglas o de un conjunto de modelos) en señal. */
+  function decide(score, blockers, userCfg) {
+    const cfg = { ...DEFAULTS, ...userCfg };
+    if (score >= cfg.enterScore) return blockers.length ? 'ESPERAR' : 'ENTRAR';
+    if (score <= cfg.avoidScore) return 'EVITAR';
+    return 'ESPERAR';
+  }
+
+  function summarize(signal, score, blockers, userCfg) {
+    const cfg = { ...DEFAULTS, ...userCfg };
+    if (signal === 'ENTRAR') return 'Tendencia, impulso y fuerza están a favor. Se cumplen las condiciones de entrada.';
+    if (signal === 'EVITAR') return 'Tendencia bajista y sin impulso comprador. No es momento de comprar.';
+    if (score >= cfg.enterScore) return `Buena puntuación, pero hay un bloqueo: ${blockers[0]}`;
+    if (score > 0) return `Aún no hay ventaja clara. Faltan ${cfg.enterScore - score} puntos para la zona de entrada.`;
+    return 'Sin dirección clara. Mejor esperar.';
+  }
+
+  /**
    * Evalúa la vela `i` usando únicamente datos hasta `i`.
    * Devuelve null si todavía no hay datos suficientes para los indicadores.
    */
@@ -184,31 +227,11 @@
       f.state = f.warn ? 'warn' : stateOf(f.points);
     });
 
-    // Bloqueos: condiciones que impiden ENTRAR aunque la puntuación sea alta
-    const blockers = [];
-    if (cfg.requireMajorTrend && !above200) {
-      blockers.push('El precio está bajo la media de 200: no se compra contra la tendencia de fondo.');
-    }
-    if (v.rsi >= cfg.rsiOverbought) {
-      blockers.push(`RSI en ${r}: sobrecompra. Entrar ahora es perseguir el precio.`);
-    }
-    const extension = (close - v.ema20) / v.atr;
-    if (extension > cfg.maxExtensionAtr) {
-      blockers.push(
-        `El precio está ${extension.toFixed(1)} ATR por encima de su media: mejor esperar un retroceso.`
-      );
-    }
-
-    let signal = 'ESPERAR';
-    if (score >= cfg.enterScore) signal = blockers.length ? 'ESPERAR' : 'ENTRAR';
-    else if (score <= cfg.avoidScore) signal = 'EVITAR';
-
-    let summary;
-    if (signal === 'ENTRAR') summary = 'Tendencia, impulso y fuerza están a favor. Se cumplen las condiciones de entrada.';
-    else if (signal === 'EVITAR') summary = 'Tendencia bajista y sin impulso comprador. No es momento de comprar.';
-    else if (score >= cfg.enterScore) summary = `Buena puntuación, pero hay un bloqueo: ${blockers[0]}`;
-    else if (score > 0) summary = `Aún no hay ventaja clara. Faltan ${cfg.enterScore - score} puntos para la zona de entrada.`;
-    else summary = 'Sin dirección clara. Mejor esperar.';
+    const f = filtersAt(ind, candles, i, cfg);
+    const blockers = f.blockers;
+    const extension = f.extension;
+    const signal = decide(score, blockers, cfg);
+    const summary = summarize(signal, score, blockers, cfg);
 
     const plan = makePlan(close, v.atr, cfg);
 
@@ -249,6 +272,20 @@
     return -1;
   }
 
+  /**
+   * Antigüedad: cuántas velas cerradas lleva activa la misma señal (1 = acaba de aparecer).
+   * `scorer` permite medirla con otro origen de puntuación (por ejemplo, un conjunto de modelos).
+   */
+  function signalAge(ind, candles, i, signal, userCfg, scorer = scoreAt) {
+    let age = 1;
+    while (age < 200 && i - age >= 0) {
+      const prev = scorer(ind, candles, i - age, userCfg);
+      if (!prev || prev.signal !== signal) break;
+      age++;
+    }
+    return age;
+  }
+
   /** Analiza la última vela CERRADA (no se decide con una vela a medio formar). */
   function analyze(candles, userCfg) {
     const i = lastClosedIndex(candles);
@@ -256,14 +293,7 @@
     const ind = indicators(candles);
     const result = scoreAt(ind, candles, i, userCfg);
     if (!result) return { insufficient: true };
-    // Antigüedad: cuántas velas cerradas lleva activa esta misma señal (1 = acaba de aparecer).
-    let age = 1;
-    while (age < 200 && i - age >= 0) {
-      const prev = scoreAt(ind, candles, i - age, userCfg);
-      if (!prev || prev.signal !== result.signal) break;
-      age++;
-    }
-    result.age = age;
+    result.age = signalAge(ind, candles, i, result.signal, userCfg);
     return result;
   }
 
@@ -297,8 +327,9 @@
    *    capital actual, sin apalancamiento.
    *  - Salida por señal cuando la puntuación baja de exitScore.
    */
-  function backtest(allCandles, userCfg) {
+  function backtest(allCandles, userCfg, opts = {}) {
     const cfg = { ...DEFAULTS, ...userCfg };
+    const scorer = opts.scorer || scoreAt;
     const candles = allCandles.filter(isClosed);
     const n = candles.length;
     const ind = indicators(candles);
@@ -307,7 +338,7 @@
 
     let start = -1;
     for (let i = 0; i < n; i++) {
-      if (scoreAt(ind, candles, i, cfg)) {
+      if (scorer(ind, candles, i, cfg)) {
         start = i;
         break;
       }
@@ -382,7 +413,7 @@
       }
 
       // C. Señal con la vela ya cerrada.
-      const s = scoreAt(ind, candles, i, cfg);
+      const s = scorer(ind, candles, i, cfg);
       if (pos) {
         if (s && s.score <= cfg.exitScore) pendingExit = true;
       } else if (s && s.signal === 'ENTRAR' && i < n - 1) {
@@ -468,6 +499,10 @@
     DEFAULTS,
     indicators,
     scoreAt,
+    filtersAt,
+    decide,
+    summarize,
+    signalAge,
     analyze,
     backtest,
     positionSize,

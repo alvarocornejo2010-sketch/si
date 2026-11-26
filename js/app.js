@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const { Strategy, MarketData, ChartView } = window;
+  const { Strategy, MarketData, ChartView, Models } = window;
 
   // ───────────────────────── Constantes ─────────────────────────
 
@@ -29,6 +29,7 @@
     params: { enterScore: 45, atrStop: 1.5, atrTarget: 3 },
     alerts: { enabled: false, sound: true, avoid: true },
     view: { ma: true, bb: false },
+    models: { rules: { enabled: true, weight: 1 }, remote: [], local: {} },
     selected: 'BTCUSDT',
   };
 
@@ -111,6 +112,28 @@
     return Number.isFinite(n) ? clamp(n, lo, hi) : fallback;
   }
 
+  const MODEL_ID_RE = /^[a-z0-9-]{1,40}$/;
+  function sanitizeModels(saved) {
+    const m = saved && typeof saved === 'object' ? saved : {};
+    const rules = m.rules || {};
+    const remote = (Array.isArray(m.remote) ? m.remote : [])
+      .filter((r) => r && MODEL_ID_RE.test(r.id) && /^https?:\/\//i.test(r.url || ''))
+      .slice(0, 8)
+      .map((r) => ({
+        id: r.id,
+        name: String(r.name || r.id).slice(0, 40),
+        url: String(r.url).slice(0, 300),
+        version: String(r.version || 'remoto').slice(0, 20),
+        weight: num(r.weight, 0, 5, 1),
+        enabled: r.enabled !== false,
+      }));
+    const local = {};
+    for (const [id, v] of Object.entries(m.local && typeof m.local === 'object' ? m.local : {})) {
+      if (MODEL_ID_RE.test(id) && v && typeof v === 'object') local[id] = { enabled: v.enabled !== false, weight: num(v.weight, 0, 5, 1) };
+    }
+    return { rules: { enabled: rules.enabled !== false, weight: num(rules.weight, 0, 5, 1) }, remote, local };
+  }
+
   function loadSettings() {
     const saved = store.get(STORE_KEY) || {};
     const d = DEFAULT_SETTINGS;
@@ -127,6 +150,7 @@
       },
       alerts: { ...d.alerts, ...(saved.alerts || {}) },
       view: { ...d.view, ...(saved.view || {}) },
+      models: sanitizeModels(saved.models),
       selected: typeof saved.selected === 'string' ? saved.selected : d.selected,
     };
     s.symbols = [...new Set(s.symbols)].slice(0, MAX_SYMBOLS);
@@ -146,6 +170,32 @@
     riskPct: settings.riskPct,
   });
 
+  // ───────────────────────── Modelos ─────────────────────────
+
+  const registry = Models.createRegistry();
+  const predictionCache = new Map(); // opiniones de modelos remotos por vela cerrada
+
+  const customModels = []; // modelos locales registrados desde js/local-models.js
+
+  function buildRegistry() {
+    registry.clear();
+    registry.register(Models.rulesModel, { weight: settings.models.rules.weight, enabled: settings.models.rules.enabled });
+    for (const m of customModels) {
+      const st = settings.models.local[m.id] || { enabled: true, weight: m.defaultWeight ?? 1 };
+      registry.register(m, { weight: st.weight, enabled: st.enabled });
+    }
+    for (const r of settings.models.remote) {
+      try {
+        registry.register(Models.remoteModel({ id: r.id, name: r.name, url: r.url, version: r.version }), { weight: r.weight, enabled: r.enabled });
+      } catch (_) {
+        /* dirección inválida guardada: se ignora */
+      }
+    }
+  }
+  buildRegistry();
+
+  const hasRemoteActive = () => registry.list().some((e) => e.enabled && e.weight > 0 && e.model.kind === 'remote');
+
   // ───────────────────────── Estado ─────────────────────────
 
   const state = {
@@ -157,6 +207,7 @@
     selected: settings.selected,
     lastOk: 0,
     nextAt: 0,
+    analysisSeq: 0,
     refreshing: false,
     generation: 0,
     connection: { state: 'idle', details: [] },
@@ -219,35 +270,46 @@
       if (okCount > 0) state.lastOk = Date.now();
     }
 
-    analyzeAll({ withAlerts: true });
     state.nextAt = Date.now() + REFRESH_MS;
+    renderAll(); // primero lo que ya se sabe; el análisis (con modelos remotos) puede tardar
+    await analyzeAll({ withAlerts: true, generation });
     renderAll();
   }
 
-  function analyzeAll({ withAlerts }) {
-    for (const sym of settings.symbols) {
-      const cs = state.candles[sym];
-      if (!cs) continue;
-      const a = Strategy.analyze(cs, cfg());
+  /**
+   * Analiza todos los pares con los modelos activos. Es asíncrono porque un modelo puede ser
+   * remoto. Solo se aplica el resultado de la llamada más reciente.
+   */
+  async function analyzeAll({ withAlerts, generation }) {
+    const seq = ++state.analysisSeq;
+    const symbols = settings.symbols.filter((sym) => state.candles[sym]);
+    const results = await Promise.all(
+      symbols.map((sym) =>
+        Models.analyze(registry, { symbol: sym, interval: settings.interval, candles: state.candles[sym], cfg: cfg(), cache: predictionCache })
+      )
+    );
+    if (seq !== state.analysisSeq || (generation !== undefined && generation !== state.generation)) return;
+    results.forEach((a, k) => {
+      const sym = symbols[k];
       const prevSignal = state.analysis[sym] && state.analysis[sym].signal;
       state.analysis[sym] = a;
-      if (a.insufficient) continue;
+      if (a.insufficient || a.noModels) return;
       const prev = state.alertState[sym] || null;
       const { state: next, event } = Strategy.transition(prev, a, cfg());
       state.alertState[sym] = next;
       if (prevSignal && prevSignal !== a.signal) state.flash.add(sym);
       if (withAlerts && event) {
-        if (event === 'avoid' && !settings.alerts.avoid) continue;
+        if (event === 'avoid' && !settings.alerts.avoid) return;
         fireAlert(sym, event, a);
       }
-    }
+    });
   }
 
-  /** Recalcula con otros parámetros sin lanzar avisos (solo fija la nueva referencia). */
-  function reanalyzeSilently() {
+  /** Recalcula con otros parámetros o modelos sin lanzar avisos (solo fija la nueva referencia). */
+  async function reanalyzeSilently() {
     state.alertState = {};
-    analyzeAll({ withAlerts: false });
     state.backtest = null;
+    await analyzeAll({ withAlerts: false, generation: state.generation });
     renderAll();
   }
 
@@ -459,11 +521,18 @@
     const price = cs[cs.length - 1].close;
     const chg = change24(sym);
     const chgCls = chg > 0 ? ' row__chg--up' : chg < 0 ? ' row__chg--down' : '';
+    if (a.noModels) {
+      return (
+        `<li><button class="row" type="button" data-symbol="${esc(sym)}" aria-pressed="${selected}">` +
+        `<span class="row__icon"></span><span class="row__name">${name}<span class="row__word">Sin modelos</span></span>` +
+        `<span class="row__price">${fmtPrice(price)}</span><span class="row__msg">Ningún modelo pudo opinar. Revisa los modelos en Ajustes.</span></button></li>`
+      );
+    }
     if (a.insufficient) {
       return (
         `<li><button class="row" type="button" data-symbol="${esc(sym)}" aria-pressed="${selected}">` +
         `<span class="row__icon"></span><span class="row__name">${name}<span class="row__word">Pocos datos</span></span>` +
-        `<span class="row__price">${fmtPrice(price)}</span><span class="row__msg">Hacen falta unas 210 velas para analizar este par.</span></button></li>`
+        `<span class="row__price">${fmtPrice(price)}</span><span class="row__msg">Hacen falta unas 200 velas para analizar este par.</span></button></li>`
       );
     }
     return (
@@ -507,11 +576,15 @@
       $('hero').innerHTML =
         `<div class="decision"><div class="decision__top"><h2 class="decision__pair">${esc(pretty(sym))}</h2>` +
         `<span class="decision__price">${fmtPrice(price)}</span>${demoTag}</div>` +
-        `<p class="decision__why">Este par tiene muy pocas velas para analizarlo con fiabilidad (hacen falta unas 210).</p></div>`;
+        `<p class="decision__why">Este par tiene muy pocas velas para analizarlo con fiabilidad (hacen falta unas 200).</p></div>`;
       return;
     }
     const sec = MarketData.INTERVAL_SEC[settings.interval];
-    const ageText = a.age === 1 ? 'desde la última vela' : a.age >= 200 ? 'hace más de 200 velas' : `desde hace ${a.age} velas`;
+    const ageText =
+      (a.age === 1 ? 'desde la última vela' : a.age >= 200 ? 'hace más de 200 velas' : `desde hace ${a.age} velas`) +
+      (hasRemoteActive() && a.age > 1 ? ' (según los modelos locales)' : '');
+    const agreeFact =
+      a.ensemble && a.ensemble.total > 1 ? `<div><dt>Modelos de acuerdo</dt><dd>${a.ensemble.agree} de ${a.ensemble.total}</dd></div>` : '';
     const stale =
       a.signal === 'ENTRAR' && a.age >= 10
         ? `<p class="decision__note">La señal lleva ${a.age} velas activa: puede que ya se haya recorrido buena parte del movimiento.</p>`
@@ -528,8 +601,58 @@
       `<dl class="facts">` +
       `<div><dt>Puntuación</dt><dd>${fmtSigned(a.score)} de 100</dd></div>` +
       `<div><dt>Analizada al cierre de</dt><dd>${fmtTime((a.time + sec) * 1000)}</dd></div>` +
-      `<div><dt>Señal activa</dt><dd>${ageText}</dd></div>` +
+      `<div><dt>Señal activa</dt><dd>${ageText}</dd></div>` + agreeFact +
       `</dl></div>`;
+  }
+
+  const MODEL_STATUS_TEXT = {
+    timeout: 'No respondió a tiempo.',
+    insufficient: 'Necesita más velas de las disponibles.',
+  };
+
+  function modelRowHTML(m) {
+    const kind = m.kind === 'remote' ? 'remoto' : 'local';
+    const meta = `${kind}, versión ${m.version}${m.weight !== 1 ? `, peso ${fmtNum(m.weight, 1)}` : ''}`;
+    const name = `<span class="model__name">${esc(m.name)}<span class="model__meta">${esc(meta)}</span></span>`;
+    if (m.status !== 'ok') {
+      const why = MODEL_STATUS_TEXT[m.status] || `No disponible: ${m.error || 'error'}`;
+      return `<li class="model model--off">${name}<span class="model__off">${esc(why)}</span></li>`;
+    }
+    const w = Math.round(Math.abs(m.score) / 2);
+    const cls = m.score > 0 ? 'pos' : m.score < 0 ? 'neg' : '';
+    const reasons =
+      m.id === 'rules' || !m.reasons.length
+        ? ''
+        : `<span class="model__reasons">${m.reasons.slice(0, 3).map((r) => `${esc(r.label)}${r.detail ? `: ${esc(r.detail)}` : ''}`).join('<br>')}</span>`;
+    return (
+      `<li class="model">${name}` +
+      `<span class="model__bar model__bar--${cls || 'zero'}" style="--w:${w}%" aria-hidden="true"></span>` +
+      `<span class="model__score ${cls}">${fmtSigned(Math.round(m.score))}</span>` +
+      `<span class="model__conf">confianza ${fmtNum(m.confidence * 100, 0)} %</span>${reasons}</li>`
+    );
+  }
+
+  function renderModels() {
+    const a = state.analysis[state.selected];
+    const list = $('models');
+    const cons = $('models-consensus');
+    if (!a || a.insufficient) {
+      list.innerHTML = '';
+      cons.textContent = '';
+      return;
+    }
+    list.innerHTML = a.models.map(modelRowHTML).join('');
+    const failed = a.models.filter((m) => m.status === 'error' || m.status === 'timeout').length;
+    const failNote = failed ? ` ${failed === 1 ? 'Un modelo no ha podido opinar y no cuenta' : `${failed} modelos no han podido opinar y no cuentan`} en el consenso.` : '';
+    if (!a.ensemble) {
+      cons.textContent = 'Ningún modelo ha podido opinar sobre esta vela, así que no hay señal.';
+    } else if (a.ensemble.total === 1) {
+      cons.textContent = failed
+        ? `El consenso (${fmtSigned(a.score)}) sale de un solo modelo.${failNote}`
+        : `Con un solo modelo, el consenso es su propia opinión (${fmtSigned(a.score)}). Puedes añadir más en Gestionar modelos.`;
+    } else {
+      cons.textContent = `Consenso ${fmtSigned(a.score)} de 100: ${a.ensemble.agree} de ${a.ensemble.total} modelos coinciden en la dirección. Cada opinión pesa según su peso y su confianza.${failNote}`;
+    }
   }
 
   function renderFactors() {
@@ -541,7 +664,7 @@
       $('blockers').innerHTML = '';
       return;
     }
-    hint.textContent = `Cada factor suma o resta puntos. La suma da la puntuación (${fmtSigned(a.raw)}${a.raw !== a.score ? `, ajustada a ${fmtSigned(a.score)} por mercado lateral` : ''}).`;
+    hint.textContent = `Así puntúan las reglas de tendencia: cada factor suma o resta puntos y la suma es ${fmtSigned(a.raw)}${a.trending ? '' : `, que baja a ${fmtSigned(a.rulesScore)} por mercado lateral`}.`;
     $('factors').innerHTML = a.factors
       .map((f) => {
         const w = f.max ? Math.round((Math.abs(f.points) / f.max) * 50) : 0;
@@ -650,7 +773,14 @@
       out.innerHTML = '<p class="section__hint">Todavía no hay velas cargadas para este par.</p>';
       return;
     }
-    const res = Strategy.backtest(cs, cfg());
+    let res;
+    try {
+      res = Strategy.backtest(cs, cfg(), { scorer: Models.syncScorer(registry) });
+    } catch (e) {
+      out.innerHTML = `<p class="section__hint">No se pudo simular: ${esc(e.message)}</p>`;
+      state.backtest = null;
+      return;
+    }
     if (res.insufficient) {
       out.innerHTML = '<p class="section__hint">No hay suficientes velas para simular (hacen falta unas 240).</p>';
       state.backtest = null;
@@ -778,6 +908,7 @@
     renderBanner();
     renderBoard();
     renderHero();
+    renderModels();
     renderFactors();
     renderPlan();
     renderChart();
@@ -802,6 +933,7 @@
     $('a-sound').checked = settings.alerts.sound;
     $('a-avoid').checked = settings.alerts.avoid;
     $('d-demo').checked = settings.demo;
+    renderModelList();
   }
 
   function setSymbols(list) {
@@ -822,6 +954,97 @@
     state.generation++;
     state.refreshing = false;
     refresh({ full: false });
+  }
+
+  function renderModelList() {
+    const r = settings.models.rules;
+    const rows = [
+      `<div class="mrow"><label class="check"><input type="checkbox" data-model-enable="rules" ${r.enabled ? 'checked' : ''}> <span class="mrow__title">Reglas de tendencia<span class="mrow__sub">incluido en la app</span></span></label>` +
+        `<label class="mrow__w">Peso <input type="number" min="0" max="5" step="0.5" value="${r.weight}" data-model-weight="rules"></label></div>`,
+      ...customModels.map((m) => {
+        const st = settings.models.local[m.id] || { enabled: true, weight: m.defaultWeight ?? 1 };
+        return (
+          `<div class="mrow"><label class="check"><input type="checkbox" data-model-enable="${esc(m.id)}" ${st.enabled ? 'checked' : ''}> ` +
+          `<span class="mrow__title">${esc(m.name || m.id)}<span class="mrow__sub">local, versión ${esc(m.version || '1')}</span></span></label>` +
+          `<label class="mrow__w">Peso <input type="number" min="0" max="5" step="0.5" value="${st.weight}" data-model-weight="${esc(m.id)}"></label></div>`
+        );
+      }),
+      ...settings.models.remote.map(
+        (m) =>
+          `<div class="mrow"><div class="mrow__main"><label class="check"><input type="checkbox" data-model-enable="${esc(m.id)}" ${m.enabled ? 'checked' : ''}> <span class="mrow__title">${esc(m.name)}<span class="mrow__sub">remoto, versión ${esc(m.version)}</span></span></label>` +
+          `<span class="mrow__url">${esc(m.url)}</span><span class="mrow__status" data-model-status="${esc(m.id)}" role="status"></span></div>` +
+          `<label class="mrow__w">Peso <input type="number" min="0" max="5" step="0.5" value="${m.weight}" data-model-weight="${esc(m.id)}"></label>` +
+          `<div class="mrow__btns"><button class="btn btn--small" type="button" data-model-test="${esc(m.id)}">Probar</button>` +
+          `<button class="btn btn--small btn--quiet" type="button" data-model-remove="${esc(m.id)}">Quitar</button></div></div>`
+      ),
+    ];
+    $('model-list').innerHTML = rows.join('');
+  }
+
+  function modelsChanged() {
+    saveSettings();
+    buildRegistry();
+    renderModelList();
+    reanalyzeSilently();
+  }
+
+  async function addModel() {
+    const msg = $('model-msg');
+    const url = $('model-url').value.trim();
+    const typed = $('model-name').value.trim();
+    if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+      msg.textContent = 'La dirección debe empezar por http:// o https://, por ejemplo http://localhost:8765.';
+      return;
+    }
+    if (settings.models.remote.length >= 8) {
+      msg.textContent = 'Puedes añadir hasta 8 modelos remotos.';
+      return;
+    }
+    if (settings.models.remote.some((m) => m.url.replace(/\/+$/, '') === url.replace(/\/+$/, ''))) {
+      msg.textContent = 'Ese modelo ya está añadido.';
+      return;
+    }
+    msg.textContent = 'Comprobando conexión…';
+    const probe = Models.remoteModel({ id: 'probe', url });
+    try {
+      const h = await probe.health();
+      if (h && h.contract !== undefined && h.contract !== Models.CONTRACT) {
+        msg.textContent = `El modelo usa la versión ${h.contract} del contrato y esta app usa la ${Models.CONTRACT}.`;
+        return;
+      }
+      if (h && h.featuresVersion !== undefined && h.featuresVersion !== window.Features.VERSION) {
+        msg.textContent = `El modelo se entrenó con la versión ${h.featuresVersion} de las features y esta app calcula la ${window.Features.VERSION}. Reentrénalo o actualiza la app.`;
+        return;
+      }
+      const name = (typed || (h && h.name) || 'Modelo remoto').slice(0, 40);
+      settings.models.remote.push({
+        id: `r-${Date.now().toString(36)}`,
+        name,
+        url: url.replace(/\/+$/, ''),
+        version: String((h && h.version) || 'remoto').slice(0, 20),
+        weight: 1,
+        enabled: true,
+      });
+      $('model-name').value = '';
+      $('model-url').value = '';
+      msg.textContent = `Añadido: ${name}.`;
+      modelsChanged();
+    } catch (e) {
+      msg.textContent = `No se pudo conectar (${e.code === 'timeout' ? 'tiempo agotado' : e.message}). Comprueba que el servidor está en marcha y que permite peticiones desde esta página (CORS).`;
+    }
+  }
+
+  async function testModel(id) {
+    const m = settings.models.remote.find((x) => x.id === id);
+    const out = document.querySelector(`[data-model-status="${id}"]`);
+    if (!m || !out) return;
+    out.textContent = 'Comprobando…';
+    try {
+      const h = await Models.remoteModel({ id: m.id, url: m.url }).health();
+      out.textContent = `Conectado: ${h.name || 'sin nombre'}${h.version ? `, versión ${h.version}` : ''}.`;
+    } catch (e) {
+      out.textContent = `Sin conexión: ${e.code === 'timeout' ? 'tiempo agotado' : e.message}.`;
+    }
   }
 
   function applyParams() {
@@ -864,6 +1087,7 @@
     clearBacktest();
     renderBoard();
     renderHero();
+    renderModels();
     renderFactors();
     renderPlan();
     renderChart();
@@ -998,6 +1222,45 @@
     $('a-test').addEventListener('click', testAlert);
     $('d-demo').addEventListener('change', () => setMode($('d-demo').checked));
 
+    // Modelos
+    $('models-manage').addEventListener('click', () => {
+      renderSettingsDialog();
+      $('settings').showModal();
+      $('model-list').scrollIntoView({ block: 'center' });
+    });
+    $('model-add').addEventListener('click', addModel);
+    $('model-url').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') addModel();
+    });
+    $('model-list').addEventListener('change', (ev) => {
+      const en = ev.target.dataset.modelEnable;
+      const wt = ev.target.dataset.modelWeight;
+      const target = (id) => {
+        if (id === 'rules') return settings.models.rules;
+        const remote = settings.models.remote.find((m) => m.id === id);
+        if (remote) return remote;
+        const custom = customModels.find((m) => m.id === id);
+        if (!custom) return null;
+        return (settings.models.local[id] = settings.models.local[id] || { enabled: true, weight: custom.defaultWeight ?? 1 });
+      };
+      if (en) {
+        const t = target(en);
+        if (t) t.enabled = ev.target.checked;
+      } else if (wt) {
+        const t = target(wt);
+        if (t) t.weight = num(ev.target.value, 0, 5, 1);
+      } else return;
+      modelsChanged();
+    });
+    $('model-list').addEventListener('click', (ev) => {
+      const rm = ev.target.dataset.modelRemove;
+      const test = ev.target.dataset.modelTest;
+      if (rm) {
+        settings.models.remote = settings.models.remote.filter((m) => m.id !== rm);
+        modelsChanged();
+      } else if (test) testModel(test);
+    });
+
     // Primera interacción: permite crear el audio si los avisos ya estaban activados.
     const unlock = () => {
       if (settings.alerts.enabled) ensureAudio();
@@ -1040,6 +1303,29 @@
     refresh({ full: true });
     setInterval(tick, 1000);
   }
+
+  /**
+   * Punto de enganche para modelos locales en JavaScript (ver docs/MODELOS.md y js/local-models.js).
+   * El modelo sigue el contrato de js/models.js; su peso y activación se gestionan en Ajustes.
+   */
+  window.Radar = {
+    Strategy,
+    Features: window.Features,
+    Models,
+    registerModel(model, opts = {}) {
+      if (!model || !MODEL_ID_RE.test(model.id || '') || typeof model.predict !== 'function') {
+        throw new Error('Un modelo necesita un id (minúsculas, números y guiones) y una función predict()');
+      }
+      if (model.id === 'rules' || settings.models.remote.some((r) => r.id === model.id)) throw new Error(`El id "${model.id}" ya está en uso`);
+      model.kind = 'local';
+      model.defaultWeight = opts.weight ?? 1;
+      const i = customModels.findIndex((m) => m.id === model.id);
+      if (i >= 0) customModels[i] = model;
+      else customModels.push(model);
+      buildRegistry();
+      reanalyzeSilently();
+    },
+  };
 
   init();
 })();
