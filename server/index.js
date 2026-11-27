@@ -110,6 +110,7 @@ async function main() {
   log('info', `Radar de trading en http://${config.host === '127.0.0.1' ? 'localhost' : config.host}:${addr.port}`);
   log('info', `Datos: ${config.dataSource}. Pares: ${config.symbols.join(', ')}. Temporalidades: ${config.intervals.join(', ')}.`);
   log('info', `Telegram: ${config.telegram ? 'activado' : 'sin configurar (los avisos solo se ven en la web)'}. Modelos remotos: ${config.remoteModels.length}.`);
+  log(config.auth ? 'info' : 'warn', config.auth ? `Acceso protegido con contraseña (sesión de ${config.auth.sessionDays} días).` : 'Acceso SIN contraseña: cualquiera con la dirección ve la web y la API. Define APP_PASSWORD para protegerlo.');
   log('info', `Base de datos: ${config.dbFile}`);
   log('info', config.keepAlive ? `Mantener despierto: se visita a sí mismo cada ${config.keepAlive.everyMin} min (${config.keepAlive.url}).` : 'Mantener despierto: desactivado.');
 

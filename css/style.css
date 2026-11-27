@@ -1542,3 +1542,187 @@ body[data-source='server'] [data-local-only] {
     bottom: 12px;
   }
 }
+
+/* ───────── Mi cuenta ───────── */
+
+.acct {
+  display: grid;
+  gap: 14px;
+  padding: 14px 16px 16px;
+}
+.acct__inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 12px;
+}
+.acct__inputs .field input,
+.dialog .field select {
+  width: 100%;
+  min-width: 0;
+}
+.dialog .field select {
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 15px;
+}
+.acct__sum {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+  margin: 0;
+}
+.acct__sum div {
+  min-width: 0;
+}
+.acct__sum dt {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.acct__sum dd {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.acct__sum small {
+  font-weight: 400;
+  color: var(--ink-3);
+}
+.acct__hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.acct__tools {
+  display: flex;
+  gap: 8px;
+}
+.positions {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.positions:empty {
+  display: none;
+}
+.posrow {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--rule);
+  border-left-width: 4px;
+  border-radius: 8px;
+}
+.posrow[data-status='stop'],
+.posrow[data-status='near-stop'] {
+  border-left-color: var(--avoid-solid);
+}
+.posrow[data-status='target'],
+.posrow[data-status='near-target'] {
+  border-left-color: var(--go-solid);
+}
+.posrow[data-status='ok'] {
+  border-left-color: var(--rule-strong);
+}
+.posrow[data-status='unknown'] {
+  border-left-color: var(--wait-solid);
+}
+.posrow__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.posrow__name {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 3px;
+}
+.posrow__badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.posrow[data-status='stop'] .posrow__badge,
+.posrow[data-status='near-stop'] .posrow__badge {
+  color: var(--avoid);
+}
+.posrow[data-status='target'] .posrow__badge,
+.posrow[data-status='near-target'] .posrow__badge {
+  color: var(--go);
+}
+.posrow__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 10px;
+  margin: 0;
+  font-size: 13px;
+}
+.posrow__grid dt {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.posrow__grid dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.posrow__note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.posrow__actions {
+  display: flex;
+  gap: 8px;
+}
+.acct__warn {
+  display: grid;
+  gap: 6px;
+}
+.acct__warn p {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: var(--wait-tint);
+  color: var(--wait);
+}
+.acct__warn p[data-level='bad'] {
+  background: var(--avoid-tint);
+  color: var(--avoid);
+}
+.acct__warn p[data-level='info'] {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+.dialog--narrow {
+  width: min(460px, 94vw);
+}
+.dialog__actions {
+  display: flex;
+  gap: 10px;
+}
+.pos-error {
+  min-height: 1.4em;
+  margin: 0;
+  font-size: 14px;
+  color: var(--avoid);
+}
+
+#plan-note {
+  margin-top: 12px;
+}

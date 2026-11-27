@@ -91,7 +91,10 @@ El objetivo es que el sistema vigile solo, con la pestaña cerrada.
 - [x] `/health`, `/api/state` (señal y opinión de cada modelo por par), `/api/signals` (diario), `/api/alerts` y `/api/candles`.
 - [x] La web detecta que la sirve el servidor y lee de él en lugar de calcular en el navegador. El cálculo local sigue disponible (`npm run web` o `?local`).
 - [x] CORS limitado al origen configurado, API de solo lectura y solo se sirven los archivos de la web.
-- [ ] **Proteger el acceso con contraseña.** Hoy la API y la web son públicas: cualquiera con la dirección ve las señales.
+- [x] **Proteger el acceso con contraseña** (`APP_PASSWORD`, cookie firmada, freno a intentos). *Para activarla en Render hay que definir la variable en el panel.*
+- [x] **Panel "Mi cuenta" con entrada manual**: capital, posiciones con stop obligatorio, exposición, riesgo si saltan todos los stops, resultado en vivo, avisos de cercanía al stop/objetivo y de pérdida de fuerza de la señal, tamaño de la nueva operación con dinero libre, límite de riesgo total y comisiones. Guardado en el navegador, con copia de seguridad en JSON.
+- [ ] Conectar el exchange en solo lectura para sustituir la entrada manual (exige contraseña activa; la clave solo con permiso de lectura, en variable de entorno).
+- [ ] Más claridad por par: fiabilidad de la señal, qué la invalidaría y lista de comprobación antes de operar.
 
 **Hecho cuando:** abres la web con el servicio en marcha y ves las mismas señales que registra el diario.
 *Probado en un navegador contra el servidor real: mismas señales que la API, avisos nuevos del servidor como avisos emergentes, y aviso claro si el servidor cae.*

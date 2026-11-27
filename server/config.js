@@ -60,6 +60,10 @@ function parseConfig(env = process.env) {
   const chatId = (env.TELEGRAM_CHAT_ID || '').trim();
   if ((token && !chatId) || (!token && chatId)) errors.push('Para Telegram hacen falta TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID a la vez');
 
+  const password = env.APP_PASSWORD === undefined ? '' : String(env.APP_PASSWORD);
+  if (password && password.length < 10) errors.push('APP_PASSWORD debe tener al menos 10 caracteres');
+  if (password && password.length > 200) errors.push('APP_PASSWORD admite como máximo 200 caracteres');
+
   // Los números se leen (y validan) antes de comprobar los errores: así se informa de todos a la vez.
   const numbers = {
     port: num('PORT', 8080, 0, 65535),
@@ -70,6 +74,7 @@ function parseConfig(env = process.env) {
     keepAliveMin: num('KEEP_ALIVE_MIN', 10, 1, 14),
     atrStop: num('ATR_STOP', 1.5, 0.5, 5),
     atrTarget: num('ATR_TARGET', 3, 1, 10),
+    sessionDays: num('SESSION_DAYS', 30, 1, 90),
   };
 
   // Mantener despierto el servicio gratuito de Render: se visita a sí mismo por su dirección pública.
@@ -98,6 +103,10 @@ function parseConfig(env = process.env) {
     remoteModels,
     publicUrl: (env.PUBLIC_URL || '').trim().replace(/\/+$/, ''),
     corsOrigin: (env.CORS_ORIGIN || '').trim(),
+    // Contraseña de acceso (null = web y API abiertas). Nunca aparece en publicConfig.
+    auth: password ? { password, sessionDays: numbers.sessionDays, secret: (env.SESSION_SECRET || '').trim() } : null,
+    // Detrás del proxy de Render, la dirección del cliente y el protocolo vienen en X-Forwarded-*.
+    trustProxy: bool('TRUST_PROXY', !!env.RENDER),
   };
 }
 
@@ -112,6 +121,7 @@ function publicConfig(cfg) {
     atrTarget: cfg.strategy.atrTarget,
     avoidScore: Strategy.DEFAULTS.avoidScore,
     telegram: !!cfg.telegram,
+    auth: !!cfg.auth,
     remoteModels: cfg.remoteModels.map((m) => ({ id: m.id, name: m.name, version: m.version, intervals: m.intervals })),
   };
 }

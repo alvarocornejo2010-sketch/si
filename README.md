@@ -92,6 +92,12 @@ La señal se calcula siempre sobre la **última vela cerrada**, nunca sobre la q
 
 La app también te dice cuántas velas lleva activa la señal: cuanto más antigua, menos recorrido suele quedar.
 
+## Mi cuenta
+
+Panel para anotar tu capital y tus posiciones abiertas (par, cantidad, entrada, **stop obligatorio** y objetivo). Calcula lo que tienes libre, lo invertido, el resultado en vivo y cuánto perderías si saltaran todos los stops; avisa cuando una posición se acerca al stop o al objetivo, o cuando la señal de su par pierde fuerza; y el tamaño de cada operación nueva tiene en cuenta tu dinero libre, el riesgo que ya tienes abierto y las comisiones. Los datos se guardan solo en tu navegador (con "Guardar copia" y "Cargar copia"). La web no opera por ti.
+
+Con `APP_PASSWORD` definida en el servidor, la web pide contraseña (ver `docs/SERVIDOR.md`).
+
 ## Avisos
 
 Tres tipos, que se generan cuando llega una vela nueva:
@@ -130,6 +136,8 @@ Todo se guarda en tu navegador (`localStorage`): pares vigilados (hasta 20, pued
 index.html          Página
 css/style.css       Estilos (claro y oscuro automáticos)
 js/indicators.js    EMA, RSI, MACD, Bollinger, ATR, ADX
+js/account.js       Mi cuenta: posiciones, exposición, riesgo y tamaño de las operaciones
+server/auth.js      Contraseña de acceso (cookie firmada y freno a intentos)
 js/strategy.js      Reglas de tendencia, filtros de riesgo, decisión, plan, simulador, lógica de avisos
 js/features.js      Features y etiquetas para modelos (versionadas)
 js/models.js        Contrato de modelos, registro, consenso y adaptador remoto

@@ -1,12 +1,14 @@
 // API HTTP de solo lectura + servidor de la web. Nunca modifica nada ni expone secretos.
 //
-//   GET /health                 estado del servicio (para la comprobación de salud de Render)
+//   GET /health                 estado del servicio (para la comprobación de salud de Render); sin sesión, solo {ok}
+//   POST /api/login, /api/logout  entrar y salir (solo si hay APP_PASSWORD; todo lo demás exige sesión)
 //   GET /api/state              última señal de cada par y temporalidad, con la opinión de cada modelo
 //   GET /api/signals            diario de señales (symbol, interval, limit, before)
 //   GET /api/alerts             avisos generados (limit, after)
 //   GET /api/candles            velas de un par (symbol, interval, limit, since)
 const zlib = require('node:zlib');
 const { serveStatic } = require('./static.js');
+const { createAuth } = require('./auth.js');
 const { publicConfig } = require('./config.js');
 const MarketData = require('../js/data.js');
 const pkg = require('../package.json');
@@ -24,6 +26,7 @@ function liveInfo(candles, interval) {
 
 function createApi({ config, store, watcher, startedAt, now = Date.now, log = () => {} }) {
   const cfgPublic = publicConfig(config);
+  const auth = createAuth(config.auth, { now, trustProxy: config.trustProxy });
 
   const intParam = (url, name, def, lo, hi) => {
     const raw = url.searchParams.get(name);
@@ -51,7 +54,9 @@ function createApi({ config, store, watcher, startedAt, now = Date.now, log = ()
     return i;
   };
 
-  function health() {
+  function health(authed) {
+    // Sin sesión solo se confirma que el servicio vive (lo que necesitan Render y el vigilante externo).
+    if (!authed) return { ok: true };
     return {
       ok: true,
       version: pkg.version,
@@ -71,7 +76,7 @@ function createApi({ config, store, watcher, startedAt, now = Date.now, log = ()
       const live = liveInfo(watcher.getCandles(r.symbol, r.interval), r.interval);
       (pairs[r.symbol] ||= {})[r.interval] = { ...r.analysis, candleTime: r.candleTime, processedAt: r.createdAt, livePrice: live.price, change24: live.change24 };
     }
-    return { serverTime: now(), demo: config.dataSource === 'demo', config: cfgPublic, lastCycle: watcher.lastCycle, pairs };
+    return { serverTime: now(), demo: config.dataSource === 'demo', auth: auth.enabled, config: cfgPublic, lastCycle: watcher.lastCycle, pairs };
   }
 
   async function candles(url) {
@@ -104,6 +109,44 @@ function createApi({ config, store, watcher, startedAt, now = Date.now, log = ()
     res.end(req.method === 'HEAD' ? undefined : text);
   }
 
+  /** Lee un cuerpo JSON pequeño (máx. 2 KB). */
+  function readJson(req) {
+    return new Promise((resolve, reject) => {
+      if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return reject(fail(415, 'El cuerpo debe ser JSON'));
+      let size = 0;
+      const chunks = [];
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > 2048) {
+          reject(fail(413, 'Cuerpo demasiado grande'));
+          req.destroy();
+        } else chunks.push(c);
+      });
+      req.on('end', () => {
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch (_) {
+          reject(fail(400, 'JSON no válido'));
+        }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  async function login(req, res) {
+    const body = await readJson(req);
+    const r = auth.login(req, body && body.password);
+    if (r.setCookie) res.setHeader('Set-Cookie', r.setCookie);
+    if (r.retryAfter) res.setHeader('Retry-After', String(r.retryAfter));
+    if (!r.ok) log('warn', `Acceso rechazado (${r.status})`);
+    return sendJson(req, res, r.status, r.ok ? { ok: true } : { error: r.error });
+  }
+
+  function logout(req, res) {
+    res.setHeader('Set-Cookie', auth.logoutCookie(req));
+    return sendJson(req, res, 200, { ok: true });
+  }
+
   return async function handler(req, res) {
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -115,15 +158,27 @@ function createApi({ config, store, watcher, startedAt, now = Date.now, log = ()
       }
       if (config.corsOrigin) res.setHeader('Access-Control-Allow-Origin', config.corsOrigin);
       if (req.method === 'OPTIONS' && pathname.startsWith('/api/')) {
-        res.writeHead(204, { Allow: 'GET, HEAD, OPTIONS', 'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS' }).end();
+        res.writeHead(204, { Allow: 'GET, HEAD, POST, OPTIONS', 'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS' }).end();
         return;
+      }
+      if (req.method === 'POST' && (pathname === '/api/login' || pathname === '/api/logout')) {
+        return pathname === '/api/login' ? await login(req, res) : logout(req, res);
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.setHeader('Allow', 'GET, HEAD, OPTIONS');
         throw fail(405, 'Solo se permiten peticiones de lectura');
       }
 
-      if (pathname === '/health') return sendJson(req, res, 200, health());
+      const authed = auth.isAuthed(req);
+      if (pathname === '/health') return sendJson(req, res, 200, health(authed));
+      if (!authed) {
+        // Sin sesión: la portada es la pantalla de acceso; todo lo demás se rechaza sin revelar nada.
+        if (pathname === '/' || pathname === '/index.html') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY' });
+          return res.end(req.method === 'HEAD' ? undefined : auth.loginPage());
+        }
+        throw fail(401, 'Hace falta iniciar sesión');
+      }
       if (pathname === '/api/state') return sendJson(req, res, 200, state());
       if (pathname === '/api/signals') {
         const signals = store.signals({

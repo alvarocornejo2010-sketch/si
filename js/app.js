@@ -13,6 +13,7 @@
   const MAX_LOG = 50;
   const STORE_KEY = 'radar-trading:v1';
   const LOG_KEY = 'radar-trading:log:v1';
+  const ACCOUNT_KEY = 'radar-trading:account:v1';
 
   const TF_LABEL = { '15m': '15 min', '1h': '1 h', '4h': '4 h', '1d': '1 día' };
   const WORD = { ENTRAR: 'Entrar', ESPERAR: 'Esperar', EVITAR: 'Evitar' };
@@ -163,6 +164,10 @@
   const settings = loadSettings();
   const saveSettings = () => store.set(STORE_KEY, settings);
 
+  // Posiciones que la persona anota a mano. Se guardan solo en este navegador.
+  const account = Account.sanitize(store.get(ACCOUNT_KEY));
+  const saveAccount = () => store.set(ACCOUNT_KEY, account);
+
   /** Parámetros de estrategia a partir de los ajustes. */
   const cfg = () => {
     // En modo servidor mandan los umbrales del servidor: son los que produjeron las señales que se muestran.
@@ -236,6 +241,9 @@
     backtest: null,
     unread: 0,
     flash: new Set(),
+    posStatus: {}, // id de posición -> estado de la comprobación anterior (para avisar solo de cambios)
+    posSignal: {}, // símbolo -> situación de la señal en la comprobación anterior
+    planSize: null, // última operación sugerida en el plan (para anotarla como posición)
   };
 
   // ───────────────────────── Datos ─────────────────────────
@@ -354,6 +362,7 @@
         } catch (_) {
           /* sin cuerpo JSON */
         }
+        if (res.status === 401 && path !== '/api/state') location.reload(); // la sesión caducó: se vuelve a la pantalla de acceso
         throw Object.assign(new Error(msg), { status: res.status });
       }
       return await res.json();
@@ -368,7 +377,7 @@
 
   /** Vuelca la respuesta de /api/state en el estado de la web. Devuelve true si hay algún análisis. */
   function applyServerState(st) {
-    state.server = { config: st.config, lastCycle: st.lastCycle, demo: st.demo };
+    state.server = { config: st.config, lastCycle: st.lastCycle, demo: st.demo, auth: !!st.auth };
     settings.symbols = st.config.symbols.slice();
     if (!st.config.intervals.includes(settings.interval)) settings.interval = st.config.intervals[0];
     if (!settings.symbols.includes(state.selected)) {
@@ -841,6 +850,8 @@
     if (!a || a.insufficient) {
       $('ladder').innerHTML = '';
       $('calc-out').innerHTML = '';
+      $('plan-note').disabled = true;
+      state.planSize = null;
       $('plan-hint').textContent = '';
       return;
     }
@@ -858,18 +869,304 @@
 
     const q = quoteOf(sym);
     const base = baseOf(sym);
-    const size = Strategy.positionSize({ capital: settings.capital, riskPct: settings.riskPct, entry: p.entry, stop: p.stop });
+    const sum = accountSummary();
+    const size = Account.sizeNew({
+      capital: settings.capital,
+      riskPct: settings.riskPct,
+      entry: p.entry,
+      stop: p.stop,
+      free: sum.free,
+      openRisk: sum.openRisk,
+      maxOpenRiskPct: account.maxOpenRiskPct,
+      feePct: account.feePct,
+    });
+    state.planSize = size && { symbol: sym, qty: size.qty, entry: p.entry, stop: p.stop, target: p.target };
+    $('plan-note').disabled = !size || !(size.qty > 0);
     if (!size) {
-      $('calc-out').innerHTML = '<p>Indica un capital y un riesgo mayores que cero.</p>';
+      $('calc-out').innerHTML = '<p>Indica un capital y un riesgo mayores que cero en “Mi cuenta”.</p>';
       return;
     }
+    const held = account.positions.filter((x) => x.symbol === sym).length;
+    const netGain = size.actualRisk * p.rr - size.feeCost;
+    const note = {
+      cash: sum.invested > 0
+        ? `Limitado por el dinero libre de tu cuenta (${fmtNum(Math.max(0, sum.free), 2)} ${esc(q)}): arriesgas menos de lo previsto.`
+        : 'El stop está tan cerca que la posición superaría tu capital. Se limita al 100 % (sin apalancamiento), así que arriesgas menos de lo previsto.',
+      'risk-limit': `Limitado para no pasar tu riesgo total máximo (${fmtNum(account.maxOpenRiskPct, 1)} % del capital): arriesgas menos de lo previsto.`,
+      'no-room': `No queda margen: ya tienes abierto todo el riesgo que fijaste como máximo (${fmtNum(account.maxOpenRiskPct, 1)} %). Cantidad recomendada: 0.`,
+    }[size.limitedBy];
     $('calc-out').innerHTML =
+      (held ? `<p class="calc__warn">Ya tienes ${held === 1 ? 'una posición abierta' : `${held} posiciones abiertas`} en este par. Esta operación sumaría exposición al mismo activo.</p>` : '') +
       `<p>Cantidad a comprar: <strong>${fmtQty(size.qty)} ${esc(base)}</strong> (${fmtNum(size.notional, 2)} ${esc(q)}, el ${fmtNum(size.pctOfCapital, 0)} % del capital).</p>` +
-      `<p>Si salta el stop pierdes <strong class="neg">${fmtNum(size.actualRisk, 2)} ${esc(q)}</strong>.</p>` +
-      `<p>Si llega al objetivo ganas <strong class="pos">${fmtNum(size.actualRisk * p.rr, 2)} ${esc(q)}</strong>, antes de comisiones.</p>` +
-      (size.capped
-        ? '<p class="calc__warn">El stop está tan cerca que la posición superaría tu capital. Se limita al 100 % (sin apalancamiento), así que arriesgas menos de lo previsto.</p>'
-        : '');
+      `<p>Si salta el stop pierdes <strong class="neg">${fmtNum(size.actualRisk, 2)} ${esc(q)}</strong> (${fmtNum((size.actualRisk / settings.capital) * 100, 2)} % del capital).</p>` +
+      `<p>Si llega al objetivo ganas <strong class="pos">${fmtNum(netGain, 2)} ${esc(q)}</strong> tras comisiones (${fmtNum(size.actualRisk * p.rr, 2)} antes de ellas).</p>` +
+      (size.qty > 0 ? `<p>Las comisiones de entrar y salir cuestan ${fmtNum(size.feeCost, 2)} ${esc(q)}, el ${fmtNum((size.feeInR || 0) * 100, 0)} % de lo que arriesgas.</p>` : '') +
+      (size.qty > 0 ? `<p>Con esta operación, si saltaran todos tus stops perderías el ${fmtNum(size.openRiskAfterPct, 1)} % del capital.</p>` : '') +
+      (note ? `<p class="calc__warn">${note}</p>` : '');
+  }
+
+  // ───────────────────────── Mi cuenta ─────────────────────────
+
+  const pricesMap = () => Object.fromEntries(account.positions.map((p) => [p.symbol, priceOf(p.symbol)]));
+  const accountSummary = () => Account.summarize(account, settings.capital, pricesMap());
+  const unitOf = () => quoteOf(account.positions.length ? account.positions[0].symbol : settings.symbols[0] || 'BTCUSDT') || 'USDT';
+  const money = (v, d = 2) => (v > 0 ? '+' : v < 0 ? '−' : '') + fmtNum(Math.abs(v), d);
+  const newId = () => `${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`.slice(0, 20);
+
+  const STATUS_TEXT = {
+    stop: 'Stop alcanzado',
+    target: 'Objetivo alcanzado',
+    'near-stop': 'Cerca del stop',
+    'near-target': 'Cerca del objetivo',
+    ok: 'En curso',
+    unknown: 'Sin precio en vivo',
+  };
+  const SIGNAL_NOTE = {
+    ENTRAR: 'La señal del par sigue siendo de entrada.',
+    ESPERAR: 'La señal del par ha perdido fuerza: revisa si te conviene seguir dentro.',
+    EVITAR: 'La señal del par es ahora Evitar: revisa tu salida.',
+  };
+
+  /** Situación de la señal de un par para quien ya está dentro: solo "ESPERAR" si la puntuación cayó al umbral de salida. */
+  function heldSignal(a) {
+    if (!a || a.insufficient || !a.signal) return null;
+    if (a.signal === 'EVITAR') return 'EVITAR';
+    return a.score <= Strategy.DEFAULTS.exitScore ? 'ESPERAR' : 'A_FAVOR';
+  }
+
+  /** Avisa solo de lo que cambia: una posición que se acerca o toca el stop o el objetivo, o un par con posición que pierde fuerza. */
+  function checkPositions() {
+    if (!account.positions.length) {
+      state.posStatus = {};
+      return;
+    }
+    const sum = accountSummary();
+    const events = Account.statusChanges(state.posStatus, sum.positions);
+    state.posStatus = Object.fromEntries(sum.positions.map((p) => [p.id, p.status]));
+    const TEXT = {
+      stop: ['EVITAR', 'exit', (n) => `${n}: el precio llegó a tu stop`, 'Si pusiste el stop en el exchange, es posible que ya te haya sacado. Revisa tu cuenta.'],
+      'near-stop': ['ESPERAR', 'exit', (n) => `${n}: cerca del stop`, 'El precio está a punto de tocar tu stop.'],
+      target: ['ENTRAR', 'entry', (n) => `${n}: objetivo alcanzado`, 'El precio llegó a tu objetivo. Valora cerrar la posición o subir el stop.'],
+      'near-target': ['ENTRAR', 'entry', (n) => `${n}: cerca del objetivo`, 'El precio está cerca de tu objetivo.'],
+    };
+    for (const e of events) {
+      const t = TEXT[e.status];
+      if (t) deliver({ signal: t[0], title: t[2](pretty(e.symbol)), body: t[3], symbol: e.symbol }, t[1], settings.alerts.enabled);
+    }
+    const held = account.positions.map((p) => p.symbol);
+    const current = {};
+    for (const sym of held) {
+      const h = heldSignal(state.analysis[sym]);
+      if (h) current[sym] = h;
+    }
+    for (const c of Account.signalChanges(state.posSignal, current, held)) {
+      deliver(
+        { signal: c.to, title: `${pretty(c.symbol)}: la señal pasó a ${WORD[c.to] || c.to}`, body: 'Tienes una posición abierta en este par. Revisa si te conviene seguir dentro.', symbol: c.symbol },
+        c.to === 'EVITAR' ? 'avoid' : 'exit',
+        settings.alerts.enabled
+      );
+    }
+    state.posSignal = { ...state.posSignal, ...current };
+  }
+
+  function renderAccount() {
+    const sum = accountSummary();
+    const u = esc(unitOf());
+    const over = sum.openRiskPct !== null && sum.openRiskPct > sum.maxOpenRiskPct;
+    $('acct-summary').innerHTML =
+      '<dl class="acct__sum">' +
+      `<div><dt>Libre</dt><dd class="${sum.free < 0 ? 'neg' : ''}">${fmtNum(sum.free, 2)} ${u}</dd></div>` +
+      `<div><dt>Invertido</dt><dd>${fmtNum(sum.invested, 2)} <small>(${fmtNum(sum.investedPct ?? 0, 0)} % del capital)</small></dd></div>` +
+      `<div><dt>Resultado abierto</dt><dd class="${sum.pnl > 0 ? 'pos' : sum.pnl < 0 ? 'neg' : ''}">${money(sum.pnl)} ${u} <small>(${fmtPct(sum.pnlPct ?? 0)})</small></dd></div>` +
+      `<div><dt>Si saltan todos los stops</dt><dd class="${over ? 'neg' : ''}">${sum.openRisk > 0 ? '−' : ''}${fmtNum(sum.openRisk, 2)} ${u} <small>(${fmtNum(sum.openRiskPct ?? 0, 1)} % · límite ${fmtNum(sum.maxOpenRiskPct, 1)} %)</small></dd></div>` +
+      '</dl>';
+
+    $('positions').innerHTML = sum.positions
+      .map((e) => {
+        const pos = account.positions.find((x) => x.id === e.id);
+        const a = state.analysis[e.symbol];
+        const h = heldSignal(a);
+        const note = a && a.signal ? SIGNAL_NOTE[h === 'A_FAVOR' ? 'ENTRAR' : h] || '' : '';
+        const q = esc(quoteOf(e.symbol));
+        const resultado =
+          e.pnl === null
+            ? '–'
+            : `<span class="${e.pnl > 0 ? 'pos' : e.pnl < 0 ? 'neg' : ''}">${money(e.pnl)} ${q}</span> <small>(${fmtPct(e.pnlPct)}, ${e.rNow > 0 ? '+' : e.rNow < 0 ? '−' : ''}${fmtNum(Math.abs(e.rNow), 1)} R)</small>`;
+        const stopCell = `${fmtPrice(pos.stop)} <small>${e.status === 'stop' ? '(alcanzado)' : e.toStopPct === null ? '' : `(${fmtPct(-e.toStopPct)})`}</small>`;
+        const targetCell = pos.target ? `${fmtPrice(pos.target)} <small>${e.status === 'target' ? '(alcanzado)' : e.toTargetPct === null ? '' : `(${fmtPct(e.toTargetPct)})`}</small>` : '–';
+        return (
+          `<li class="posrow" data-status="${e.status}">` +
+          `<div class="posrow__head"><button type="button" class="posrow__name" data-act="select" data-id="${esc(e.id)}">${esc(pretty(e.symbol))}</button>` +
+          `<span class="posrow__badge">${STATUS_TEXT[e.status]}</span></div>` +
+          '<dl class="posrow__grid">' +
+          `<div><dt>Cantidad</dt><dd>${fmtQty(pos.qty)} ${esc(baseOf(e.symbol))}</dd></div>` +
+          `<div><dt>Entrada</dt><dd>${fmtPrice(pos.entry)}</dd></div>` +
+          `<div><dt>Ahora</dt><dd>${e.price === null ? '–' : fmtPrice(e.price)}</dd></div>` +
+          `<div><dt>Resultado</dt><dd>${resultado}</dd></div>` +
+          `<div><dt>Stop</dt><dd>${stopCell}</dd></div>` +
+          `<div><dt>Objetivo</dt><dd>${targetCell}</dd></div>` +
+          '</dl>' +
+          (pos.note ? `<p class="posrow__note">${esc(pos.note)}</p>` : '') +
+          (note ? `<p class="posrow__note">${esc(note)}</p>` : '') +
+          `<div class="posrow__actions"><button type="button" class="btn btn--small" data-act="edit" data-id="${esc(e.id)}">Editar</button>` +
+          `<button type="button" class="btn btn--quiet btn--small" data-act="remove" data-id="${esc(e.id)}">Quitar</button></div>` +
+          '</li>'
+        );
+      })
+      .join('');
+
+    $('acct-warnings').innerHTML = sum.warnings.length
+      ? `<div class="acct__warn">${sum.warnings.map((w) => `<p data-level="${w.level}">${esc(w.text)}</p>`).join('')}</div>`
+      : '';
+    if (!account.positions.length) {
+      $('positions').innerHTML = '';
+      $('acct-warnings').innerHTML = '<div class="acct__warn"><p data-level="info">Sin posiciones abiertas: todo tu capital está libre. Cuando compres, anótalo aquí para ver tu exposición y tu riesgo real.</p></div>';
+    }
+  }
+
+  let editingId = null;
+
+  function openPosDialog(prefill = {}, id = null) {
+    editingId = id;
+    const symbols = [...new Set([...(prefill.symbol ? [prefill.symbol] : []), ...settings.symbols])];
+    $('pos-symbol').innerHTML = symbols.map((s) => `<option value="${esc(s)}">${esc(pretty(s))}</option>`).join('');
+    $('pos-symbol').value = prefill.symbol || state.selected;
+    const put = (el, v) => ($(el).value = v === undefined || v === null ? '' : String(v));
+    put('pos-qty', prefill.qty);
+    put('pos-entry', prefill.entry);
+    put('pos-stop', prefill.stop);
+    put('pos-target', prefill.target);
+    put('pos-note', prefill.note);
+    $('pos-title').textContent = id ? 'Editar posición' : 'Añadir posición';
+    $('pos-error').textContent = '';
+    updatePosPreview();
+    $('pos-dialog').showModal();
+  }
+
+  const readPosForm = () => ({
+    symbol: $('pos-symbol').value,
+    qty: $('pos-qty').value,
+    entry: $('pos-entry').value,
+    stop: $('pos-stop').value,
+    target: $('pos-target').value,
+    note: $('pos-note').value,
+  });
+
+  function updatePosPreview() {
+    const r = Account.parsePosition(readPosForm(), { id: 'preview' });
+    if (!r.ok) {
+      $('pos-preview').textContent = '';
+      return;
+    }
+    const p = r.position;
+    const q = quoteOf(p.symbol);
+    const risk = p.qty * (p.entry - p.stop);
+    $('pos-preview').textContent =
+      `Coste: ${fmtNum(p.qty * p.entry, 2)} ${q}. Si salta el stop pierdes ${fmtNum(risk, 2)} ${q} (${fmtNum((risk / settings.capital) * 100, 2)} % del capital).` +
+      (p.target ? ` Si llega al objetivo ganas ${fmtNum(p.qty * (p.target - p.entry), 2)} ${q}.` : '');
+  }
+
+  function savePosDialog(ev) {
+    ev.preventDefault();
+    const raw = readPosForm();
+    const r = Account.parsePosition(raw, { id: editingId || newId() });
+    if (!r.ok) {
+      $('pos-error').textContent = r.error;
+      return;
+    }
+    if (!editingId && account.positions.length >= Account.MAX_POSITIONS) {
+      $('pos-error').textContent = `Como máximo se pueden anotar ${Account.MAX_POSITIONS} posiciones.`;
+      return;
+    }
+    if (editingId) {
+      const i = account.positions.findIndex((p) => p.id === editingId);
+      if (i < 0) return;
+      account.positions[i] = { ...r.position, openedAt: account.positions[i].openedAt };
+    } else {
+      account.positions.push({ ...r.position, openedAt: Date.now() });
+    }
+    saveAccount();
+    $('pos-dialog').close();
+    renderAll();
+  }
+
+  function exportAccount() {
+    const data = { app: 'radar-trading', version: 1, savedAt: new Date().toISOString(), capital: settings.capital, riskPct: settings.riskPct, account };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `radar-cuenta-${data.savedAt.slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function importAccount(file) {
+    const info = (title, body) => toast({ signal: 'ESPERAR', title, body });
+    if (!file) return;
+    if (file.size > 200 * 1024) return info('No se pudo cargar la copia', 'El archivo es demasiado grande.');
+    try {
+      const data = JSON.parse(await file.text());
+      if (!data || data.app !== 'radar-trading' || data.version !== 1 || typeof data.account !== 'object') throw new Error('formato');
+      if (account.positions.length && !confirm('Esto sustituye tus posiciones y tu capital actuales por los de la copia. ¿Continuar?')) return;
+      Object.assign(account, Account.sanitize(data.account));
+      settings.capital = num(data.capital, 1, 1e9, settings.capital);
+      settings.riskPct = num(data.riskPct, 0.1, 10, settings.riskPct);
+      saveSettings();
+      saveAccount();
+      state.posStatus = {};
+      renderInputs();
+      renderAll();
+      info('Copia cargada', `${account.positions.length} posición(es) recuperada(s).`);
+    } catch (_) {
+      info('No se pudo cargar la copia', 'El archivo no es una copia válida de Radar de trading.');
+    }
+  }
+
+  function bindAccount() {
+    $('pos-add').addEventListener('click', () => openPosDialog({ symbol: state.selected }));
+    $('pos-close').addEventListener('click', () => $('pos-dialog').close());
+    $('pos-cancel').addEventListener('click', () => $('pos-dialog').close());
+    $('pos-dialog').addEventListener('click', (ev) => {
+      if (ev.target === $('pos-dialog')) $('pos-dialog').close();
+    });
+    $('pos-form').addEventListener('submit', savePosDialog);
+    $('pos-form').addEventListener('input', updatePosPreview);
+    $('plan-note').addEventListener('click', () => {
+      const z = state.planSize;
+      if (!z || !(z.qty > 0)) return;
+      const round = (v) => Number(v.toPrecision(6));
+      openPosDialog({ symbol: z.symbol, qty: round(z.qty), entry: round(z.entry), stop: round(z.stop), target: round(z.target), note: 'Ajusta con lo que realmente pagaste' });
+    });
+    $('positions').addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-act]');
+      if (!b) return;
+      const pos = account.positions.find((p) => p.id === b.dataset.id);
+      if (!pos) return;
+      if (b.dataset.act === 'select') {
+        if (settings.symbols.includes(pos.symbol)) select(pos.symbol);
+      } else if (b.dataset.act === 'edit') {
+        openPosDialog(pos, pos.id);
+      } else if (b.dataset.act === 'remove' && confirm(`¿Quitar la posición de ${pretty(pos.symbol)} de la lista? Esto no cierra nada en tu exchange.`)) {
+        account.positions = account.positions.filter((p) => p.id !== pos.id);
+        saveAccount();
+        renderAll();
+      }
+    });
+    $('acct-export').addEventListener('click', exportAccount);
+    $('acct-import').addEventListener('click', () => $('acct-file').click());
+    $('acct-file').addEventListener('change', () => {
+      importAccount($('acct-file').files[0]);
+      $('acct-file').value = '';
+    });
+    $('btn-logout').addEventListener('click', async () => {
+      try {
+        await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      } finally {
+        location.reload();
+      }
+    });
   }
 
   // ───────────────────────── Gráfico ─────────────────────────
@@ -1088,6 +1385,9 @@
   function renderInputs() {
     $('capital').value = settings.capital;
     $('risk').value = settings.riskPct;
+    $('risk-max').value = account.maxOpenRiskPct;
+    $('fee').value = account.feePct;
+    $('btn-logout').hidden = !(state.server && state.server.auth);
     $('opt-ma').checked = settings.view.ma;
     $('opt-bb').checked = settings.view.bb;
     document.body.dataset.source = state.source;
@@ -1105,6 +1405,8 @@
     renderHero();
     renderModels();
     renderFactors();
+    checkPositions();
+    renderAccount();
     renderPlan();
     renderChart();
     renderLog();
@@ -1340,6 +1642,7 @@
     $('capital').addEventListener('input', () => {
       settings.capital = num($('capital').value, 1, 1e9, settings.capital);
       saveSettings();
+      renderAccount();
       renderPlan();
     });
     $('risk').addEventListener('input', () => {
@@ -1347,6 +1650,18 @@
       saveSettings();
       renderPlan();
     });
+    $('risk-max').addEventListener('input', () => {
+      account.maxOpenRiskPct = num($('risk-max').value, 0.5, 100, account.maxOpenRiskPct);
+      saveAccount();
+      renderAccount();
+      renderPlan();
+    });
+    $('fee').addEventListener('input', () => {
+      account.feePct = num($('fee').value, 0, 2, account.feePct);
+      saveAccount();
+      renderPlan();
+    });
+    bindAccount();
 
     $('opt-ma').addEventListener('change', () => {
       settings.view.ma = $('opt-ma').checked;

@@ -153,6 +153,10 @@ Al arrancar descarga las velas, analiza la última vela cerrada de cada par y qu
 | `KEEP_ALIVE_URL` | `RENDER_EXTERNAL_URL` | Dirección pública a la que se visita a sí mismo para que Render no lo duerma. En local no hace nada |
 | `KEEP_ALIVE_MIN` | `10` | Cada cuántos minutos (1 a 14) |
 | `KEEP_ALIVE` | `true` | `false` lo desactiva |
+| `APP_PASSWORD` | vacío | Contraseña de acceso (10 a 200 caracteres). Si se define, la web y la API piden iniciar sesión. **Se escribe solo en el panel de Render, nunca en el chat ni en el repositorio** |
+| `SESSION_DAYS` | `30` | Cuántos días dura la sesión tras entrar (1 a 90) |
+| `SESSION_SECRET` | vacío | Opcional: sal extra para firmar las sesiones |
+| `TRUST_PROXY` | `true` en Render | Confía en `X-Forwarded-For/Proto` del proxy (dirección del cliente y cookie `Secure`) |
 | `CORS_ORIGIN` | vacío | Origen autorizado si la web se aloja en otro sitio |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error` |
 
@@ -160,17 +164,27 @@ Un valor inválido hace que el servidor no arranque y explique todos los errores
 
 ### Rutas
 
-Todas son de solo lectura. La web se sirve desde `/`.
+Todas son de solo lectura, salvo `POST /api/login` y `POST /api/logout` (solo con contraseña). La web se sirve desde `/`.
 
 | Ruta | Devuelve |
 |---|---|
-| `/health` | Estado del servicio y resumen del último ciclo (la usa Render para comprobar que está vivo) |
+| `/health` | Estado del servicio y resumen del último ciclo (la usa Render para comprobar que está vivo). Sin sesión, solo `{ok:true}` |
 | `/api/state` | Última señal de cada par, con la opinión de cada modelo y el precio en vivo |
 | `/api/signals` | Diario de señales (`symbol`, `interval`, `limit`, `before`) |
 | `/api/alerts` | Avisos generados (`limit`, `after`) |
 | `/api/candles` | Velas de un par (`symbol`, `interval`, `limit`, `since`) |
 
-La API es pública: no tiene contraseña. No expone claves ni acepta órdenes, pero cualquiera que conozca la dirección puede ver las señales. Proteger el acceso es un paso pendiente.
+### Contraseña
+
+Sin `APP_PASSWORD` la web y la API son públicas (el servidor lo avisa en el registro al arrancar). Con ella:
+
+- La portada pasa a ser una pantalla de acceso; `/api/*` y los archivos de la web responden `401` sin sesión.
+- `/health` sigue abierta pero solo devuelve `{"ok":true}` (Render y los vigilantes externos la necesitan; así no revela nada).
+- Al entrar, el navegador recibe una cookie `HttpOnly`, `SameSite=Strict` (y `Secure` tras el proxy de Render) firmada con HMAC. No se guarda nada en el servidor, así que sobrevive a que el servicio gratuito se duerma. Cambiar la contraseña cierra todas las sesiones.
+- Freno a la fuerza bruta: 5 fallos por dirección y 40 en total cada 15 minutos; después, `429` con `Retry-After`.
+- La contraseña se compara en tiempo constante y nunca aparece en la API ni en los registros.
+
+Los datos de "Mi cuenta" (capital y posiciones) se guardan **solo en el navegador**, no en el servidor.
 
 ### Qué se guarda
 
