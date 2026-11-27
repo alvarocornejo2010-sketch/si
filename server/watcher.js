@@ -159,17 +159,21 @@ class Watcher {
     // El mercado aún no ha publicado la vela que acaba de cerrar: se reintentará en unos segundos.
     if (idx < 0 || candles[idx].time < expected) return { status: 'pending' };
 
-    // Velas por procesar: todas las cerradas posteriores a la última guardada (o solo la última si es la primera vez).
+    // Velas por procesar: las cerradas posteriores a la última guardada. Con la base vacía (primer arranque,
+    // o el servicio gratuito se durmió y se borró) se reconstruyen las últimas `rebuildCandles` para
+    // recuperar el estado de los avisos y el diario; de ellas, solo se avisa de las recientes.
+    const cap = last === null ? this.config.rebuildCandles : CATCHUP_MAX;
     const todo = [];
-    for (let i = idx; i >= 0 && todo.length < CATCHUP_MAX; i--) {
+    for (let i = idx; i >= 0 && todo.length < cap; i--) {
       if (last !== null && candles[i].time <= last) break;
       todo.push(i);
-      if (last === null) break;
     }
     todo.reverse();
 
     let processed = 0;
+    let insufficient = 0;
     for (const i of todo) {
+      if (todo.length > 1) await new Promise((r) => setImmediate(r)); // no bloquear la web mientras se reconstruye
       const a = await Models.analyze(this.registry, {
         symbol,
         interval,
@@ -177,7 +181,10 @@ class Watcher {
         cfg: this.strategyCfg,
         cache: this.predictionCache,
       });
-      if (a.insufficient) return { status: 'insufficient' };
+      if (a.insufficient) {
+        insufficient++; // al reconstruir, las velas más antiguas pueden no tener datos suficientes
+        continue;
+      }
       if (a.noModels) return { status: 'error', error: 'ningún modelo pudo opinar' };
 
       const prev = this.store.getState(symbol, interval);
@@ -190,6 +197,7 @@ class Watcher {
         await this.deliver({ id: saved.alertId, signal: alert.signal, title: alert.title, body: alert.body }, now);
       }
     }
+    if (!processed && insufficient) return { status: 'insufficient' };
     return { status: 'processed', processed };
   }
 

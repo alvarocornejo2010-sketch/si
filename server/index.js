@@ -9,6 +9,7 @@ const { Watcher } = require('./watcher.js');
 const { Scheduler } = require('./scheduler.js');
 const { createApi } = require('./api.js');
 const { createTelegramNotifier } = require('./notifier.js');
+const { startKeepAlive } = require('./keepalive.js');
 const Models = require('../js/models.js');
 const MarketData = require('../js/data.js');
 
@@ -40,7 +41,7 @@ function buildRegistry(config) {
  * Crea el servidor sin arrancarlo. Las dependencias (fuente de datos, notificador, reloj) se pueden
  * sustituir, lo que permite probarlo entero con un reloj simulado.
  */
-function createApp(config, { source, notifier, now = Date.now, log } = {}) {
+function createApp(config, { source, notifier, now = Date.now, log, keepAliveDeps = {} } = {}) {
   const logger = log || makeLogger(process.env.LOG_LEVEL);
   const store = Store.open(config.dbFile);
   const registry = buildRegistry(config);
@@ -51,6 +52,7 @@ function createApp(config, { source, notifier, now = Date.now, log } = {}) {
   const server = http.createServer(createApi({ config, store, watcher, startedAt, now, log: logger }));
   const scheduler = new Scheduler({ intervals: config.intervals, delaySec: config.cycleDelaySec, runCycle: (t) => watcher.runCycle(t), now, log: logger });
   let liveTimer = null;
+  let keepAlive = null;
 
   return {
     config,
@@ -67,6 +69,7 @@ function createApp(config, { source, notifier, now = Date.now, log } = {}) {
         server.listen(config.port, config.host, resolve);
       });
       scheduler.start();
+      if (config.keepAlive) keepAlive = startKeepAlive({ ...config.keepAlive, log: logger, ...keepAliveDeps });
       if (config.liveRefreshSec > 0) {
         liveTimer = setInterval(() => watcher.refreshLive(now()).catch(() => {}), config.liveRefreshSec * 1000);
         liveTimer.unref();
@@ -76,6 +79,7 @@ function createApp(config, { source, notifier, now = Date.now, log } = {}) {
     async stop() {
       scheduler.stop();
       if (liveTimer) clearInterval(liveTimer);
+      if (keepAlive) keepAlive.stop();
       await new Promise((resolve) => {
         server.close(() => resolve());
         if (server.closeAllConnections) server.closeAllConnections();
@@ -107,6 +111,7 @@ async function main() {
   log('info', `Datos: ${config.dataSource}. Pares: ${config.symbols.join(', ')}. Temporalidades: ${config.intervals.join(', ')}.`);
   log('info', `Telegram: ${config.telegram ? 'activado' : 'sin configurar (los avisos solo se ven en la web)'}. Modelos remotos: ${config.remoteModels.length}.`);
   log('info', `Base de datos: ${config.dbFile}`);
+  log('info', config.keepAlive ? `Mantener despierto: se visita a sí mismo cada ${config.keepAlive.everyMin} min (${config.keepAlive.url}).` : 'Mantener despierto: desactivado.');
 
   let closing = false;
   const shutdown = (signal) => {

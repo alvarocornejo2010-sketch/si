@@ -66,9 +66,16 @@ function parseConfig(env = process.env) {
     cycleDelaySec: num('CYCLE_DELAY_SEC', 5, 0, 600),
     liveRefreshSec: num('LIVE_REFRESH_SEC', 60, 0, 3600),
     enterScore: num('ENTER_SCORE', 45, 20, 90),
+    rebuildCandles: num('REBUILD_CANDLES', 120, 1, 500),
+    keepAliveMin: num('KEEP_ALIVE_MIN', 10, 1, 14),
     atrStop: num('ATR_STOP', 1.5, 0.5, 5),
     atrTarget: num('ATR_TARGET', 3, 1, 10),
   };
+
+  // Mantener despierto el servicio gratuito de Render: se visita a sí mismo por su dirección pública.
+  const keepAliveUrl = (env.KEEP_ALIVE_URL || env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+  if (keepAliveUrl && !/^https?:\/\/[^\s]+$/i.test(keepAliveUrl)) errors.push(`KEEP_ALIVE_URL debe ser una dirección http(s) (recibido: "${keepAliveUrl}")`);
+  const keepAlive = keepAliveUrl && bool('KEEP_ALIVE', true) ? { url: keepAliveUrl, everyMin: numbers.keepAliveMin } : null;
 
   if (errors.length) throw new Error(`Configuración no válida:\n  - ${errors.join('\n  - ')}`);
 
@@ -83,6 +90,8 @@ function parseConfig(env = process.env) {
     dataSource,
     cycleDelaySec: numbers.cycleDelaySec,
     liveRefreshSec: numbers.liveRefreshSec,
+    rebuildCandles: numbers.rebuildCandles,
+    keepAlive,
     alertAvoid: bool('ALERT_AVOID', false), // los avisos de "no entres" oscilan cerca del umbral y por Telegram serían ruido
     strategy: { enterScore: numbers.enterScore, atrStop: numbers.atrStop, atrTarget: numbers.atrTarget },
     telegram: token ? { token, chatId } : null,

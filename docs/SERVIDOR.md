@@ -149,6 +149,10 @@ Al arrancar descarga las velas, analiza la última vela cerrada de cada par y qu
 | `REMOTE_MODELS` | vacío | Servidores de modelos remotos, en JSON (ver `docs/MODELOS.md`) |
 | `CYCLE_DELAY_SEC` | `5` | Segundos de cortesía tras el cierre de la vela |
 | `LIVE_REFRESH_SEC` | `60` | Cada cuánto actualiza el precio en vivo (`0` lo desactiva) |
+| `REBUILD_CANDLES` | `120` | Con la base vacía, cuántas velas pasadas repasa para reconstruir el estado y el diario (de ellas solo avisa de las recientes) |
+| `KEEP_ALIVE_URL` | `RENDER_EXTERNAL_URL` | Dirección pública a la que se visita a sí mismo para que Render no lo duerma. En local no hace nada |
+| `KEEP_ALIVE_MIN` | `10` | Cada cuántos minutos (1 a 14) |
+| `KEEP_ALIVE` | `true` | `false` lo desactiva |
 | `CORS_ORIGIN` | vacío | Origen autorizado si la web se aloja en otro sitio |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error` |
 
@@ -177,6 +181,20 @@ En SQLite, dentro de `DATA_DIR`:
 - **Avisos**: con su estado (`local`, `pending`, `sent`, `failed`, `suppressed`). Los antiguos que no llegaron a enviarse se marcan `suppressed`, no se envían tarde.
 
 Copia esa carpeta de vez en cuando. En Render, el disco persistente no se borra al desplegar, pero conviene tener una copia aparte.
+
+### Funcionar gratis en Render
+
+El plan gratuito duerme el servicio tras 15 minutos sin visitas y no tiene disco: al dormirse o reiniciarse se borra la base de datos. Dos medidas lo compensan sin pagar nada:
+
+1. **Mantenerse despierto.** El servicio se visita a sí mismo, por su dirección pública, cada 10 minutos. Para Render es tráfico entrante. Un mes completo despierto son unas 744 horas y el plan gratuito da 750 por espacio de trabajo, así que cabe **un** servicio.
+2. **Reconstruir lo borrado.** Con la base vacía repasa las últimas 120 velas: recupera el diario y el estado de los avisos y solo avisa de lo reciente.
+
+Límites que siguen existiendo:
+
+- Si el servicio llegara a dormirse (un fallo, un mantenimiento), **nadie lo despierta**. Copia de seguridad gratuita: un vigilante externo (por ejemplo [UptimeRobot](https://uptimerobot.com) o [cron-job.org](https://cron-job.org)) que visite `/health` cada 5 minutos.
+- El diario **más allá de lo reconstruible** (resultados reales de cada señal, historial largo) se pierde en cada reinicio. Para conservarlo hace falta una base de datos externa; hay opciones gratuitas (Neon, Turso, Cloudflare D1) y requieren una cuenta tuya y una clave en las variables de entorno.
+- Si tras una reconstrucción la última vela tenía un evento reciente, ese aviso puede enviarse otra vez (un duplicado como mucho).
+- Render puede cambiar las condiciones del plan gratuito. Es una prueba, no un servicio con garantías.
 
 ### Despliegue en Render
 

@@ -66,7 +66,7 @@ function scriptedSource(seriesBySymbol, { sec = SEC } = {}) {
 }
 
 function testConfig(env = {}) {
-  const cfg = parseConfig({ SYMBOLS: 'AAAUSDT', INTERVALS: '1h', ...env });
+  const cfg = parseConfig({ SYMBOLS: 'AAAUSDT', INTERVALS: '1h', REBUILD_CANDLES: '1', ...env });
   return { ...cfg, dbFile: ':memory:', port: 0, host: '127.0.0.1' };
 }
 

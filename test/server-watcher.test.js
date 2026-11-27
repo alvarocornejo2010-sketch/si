@@ -283,3 +283,58 @@ test('guarda un resumen del último ciclo', async () => {
   assert.equal(saved.at, nowAt(series, K0 + 1));
   assert.equal(typeof testConfig().strategy.enterScore, 'number');
 });
+
+// ─────────────────────────── reconstrucción con la base vacía ───────────────────────────
+
+test('con la base vacía reconstruye las últimas 120 velas y el estado queda igual que si hubiera estado siempre en marcha', async () => {
+  const K = K0 + 100;
+  // Referencia: un vigilante que empezó 119 velas antes y ha ido hora a hora.
+  const continuo = makeWatcher({ series: { AAAUSDT: series }, env: { REBUILD_CANDLES: '1' } });
+  await run(continuo, K - 119, K);
+
+  // El servicio gratuito se duerme y se borra la base: un solo ciclo con la base vacía.
+  const nuevo = makeWatcher({ series: { AAAUSDT: series }, env: { REBUILD_CANDLES: '120' } });
+  const r = await nuevo.watcher.runCycle(nowAt(series, K));
+  assert.equal(r.processed, 120);
+
+  const sig = (w) => rowsOf(w.store).map((x) => [x.candleTime, x.score, x.signal]);
+  assert.deepEqual(sig(nuevo), sig(continuo), 'mismo diario');
+  assert.deepEqual(nuevo.store.getState('AAAUSDT', '1h'), continuo.store.getState('AAAUSDT', '1h'), 'mismo estado de los avisos');
+  assert.deepEqual(alertsOf(nuevo.store).map((a) => [a.candleTime, a.event]), alertsOf(continuo.store).map((a) => [a.candleTime, a.event]), 'mismos eventos');
+});
+
+test('al reconstruir no se avisa de lo antiguo: solo lo reciente puede avisar', async () => {
+  const w = makeWatcher({ series: { AAAUSDT: series }, env: { REBUILD_CANDLES: '120' }, notifier: recorder().notifier });
+  // El último ciclo se hace justo tras el cierre de una vela con evento, para tener uno reciente.
+  const ev = (await oracle(series, w.registry, CFG, K0 + 50, K1)).filter((e) => e.event !== 'avoid').find((e) => e.index - K0 >= 130);
+  const rec = recorder();
+  const w2 = makeWatcher({ series: { AAAUSDT: series }, env: { REBUILD_CANDLES: '120' }, notifier: rec.notifier });
+  await w2.watcher.runCycle(nowAt(series, ev ? ev.index : K0 + 140));
+  const alerts = alertsOf(w2.store);
+  assert.ok(alerts.length >= 1, 'la reconstrucción debería tener eventos');
+  const latestTime = series[ev ? ev.index : K0 + 140].time;
+  for (const a of alerts) {
+    if (a.candleTime < latestTime - 3600) assert.deepEqual([a.status, a.reason], ['suppressed', 'antiguo'], 'lo antiguo no se envía');
+  }
+  assert.equal(rec.sent.length, alerts.filter((a) => a.status === 'sent').length);
+  assert.ok(rec.sent.length <= 2, 'como mucho avisos de las últimas velas');
+});
+
+test('con pocas velas la reconstrucción salta las que no tienen datos suficientes, sin fallar', async () => {
+  const short = regimeSeries(260, END, { seed: 3 });
+  const w = makeWatcher({ series: { AAAUSDT: short }, env: { REBUILD_CANDLES: '120' } });
+  const r = await w.watcher.runCycle(nowAt(short, 258));
+  assert.equal(r.failed, 0);
+  assert.equal(r.skipped, 0);
+  assert.ok(r.processed > 50 && r.processed < 120, `procesó ${r.processed}`);
+  assert.equal(w.store.lastProcessed('AAAUSDT', '1h'), short[258].time);
+});
+
+test('la reconstrucción no bloquea el servidor: cede el turno entre velas', async () => {
+  const w = makeWatcher({ series: { AAAUSDT: series }, env: { REBUILD_CANDLES: '120' } });
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 1);
+  await w.watcher.runCycle(nowAt(series, K0 + 100));
+  clearInterval(timer);
+  assert.ok(ticks >= 5, `otras tareas pudieron ejecutarse durante la reconstrucción (${ticks})`);
+});
