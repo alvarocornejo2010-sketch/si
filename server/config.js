@@ -68,6 +68,16 @@ function parseConfig(env = process.env) {
   if (password && password.length < 10) errors.push('APP_PASSWORD debe tener al menos 10 caracteres');
   if (password && password.length > 200) errors.push('APP_PASSWORD admite como máximo 200 caracteres');
 
+  let copyWallets = [];
+  try {
+    copyWallets = require('./copywatch.js').parseWallets(env.COPY_WALLETS);
+    if (copyWallets.length > 15) errors.push('COPY_WALLETS admite como máximo 15 billeteras');
+  } catch (e) {
+    errors.push(e.message);
+  }
+  const copyRpc = (env.COPY_RPC_URL || '').trim();
+  if (copyRpc && !/^https:[/][/][^\s]+$/i.test(copyRpc)) errors.push('COPY_RPC_URL debe ser una dirección https');
+
   // Los números se leen (y validan) antes de comprobar los errores: así se informa de todos a la vez.
   const numbers = {
     port: num('PORT', 8080, 0, 65535),
@@ -79,6 +89,7 @@ function parseConfig(env = process.env) {
     atrStop: num('ATR_STOP', 1.5, 0.5, 5),
     atrTarget: num('ATR_TARGET', 3, 1, 10),
     sessionDays: num('SESSION_DAYS', 30, 1, 90),
+    copyPollSec: num('COPY_POLL_SEC', 60, 20, 600),
   };
 
   // Mantener despierto el servicio gratuito de Render: se visita a sí mismo por su dirección pública.
@@ -111,6 +122,8 @@ function parseConfig(env = process.env) {
     auth: password ? { password, sessionDays: numbers.sessionDays, secret: (env.SESSION_SECRET || '').trim() } : null,
     // Detrás del proxy de Render, la dirección del cliente y el protocolo vienen en X-Forwarded-*.
     trustProxy: bool('TRUST_PROXY', !!env.RENDER),
+    // Copytrading: billeteras a vigilar para avisar por Telegram. La dirección RPC puede llevar una clave: no se muestra.
+    copy: copyWallets.length ? { wallets: copyWallets, rpcUrl: copyRpc || 'https://api.mainnet-beta.solana.com', everySec: numbers.copyPollSec } : null,
   };
 }
 
@@ -126,6 +139,7 @@ function publicConfig(cfg) {
     avoidScore: Strategy.DEFAULTS.avoidScore,
     telegram: !!cfg.telegram,
     auth: !!cfg.auth,
+    copyWallets: cfg.copy ? cfg.copy.wallets.map((w) => w.name) : [],
     remoteModels: cfg.remoteModels.map((m) => ({ id: m.id, name: m.name, version: m.version, intervals: m.intervals })),
   };
 }

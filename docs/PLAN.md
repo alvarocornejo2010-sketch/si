@@ -94,6 +94,8 @@ El objetivo es que el sistema vigile solo, con la pestaña cerrada.
 - [x] **Proteger el acceso con contraseña** (`APP_PASSWORD`, cookie firmada, freno a intentos). *Para activarla en Render hay que definir la variable en el panel.*
 - [x] ~~Panel "Mi cuenta" con entrada manual~~ → sustituido por **Mi cartera (dinero ficticio)**: compras simuladas con precio real, comisiones, deslizamiento según liquidez, stop y objetivo automáticos (también con la web cerrada, mirando las velas), mejor y peor momento, historial con "si la hubieras mantenido", estadísticas y copia de seguridad.
 - [x] Más monedas: 18 de Binance (incluidas sus memecoins) y memecoins de Solana vía DexScreener y GeckoTerminal, con buscador por nombre o contrato y avisos de liquidez baja y monedas recién creadas.
+- [x] **Copytrading**: seguir billeteras de Solana, avisos de cada compra y venta, copia manual o automática en la cartera ficticia (vendiendo la misma parte que el trader), resultado de copiar a cada uno y avisos por Telegram desde el servidor con la web cerrada (`COPY_WALLETS`).
+- [ ] Verificar las billeteras de los traders (la de Orangie viene de listas públicas, sin confirmar) y probar el RPC público de Solana desde el navegador y desde Render.
 - [ ] Comprobar en la red real el formato de DexScreener y GeckoTerminal (`node tools/check-connectivity.js` en tu ordenador).
 - [ ] Conectar el exchange en solo lectura para sustituir la entrada manual (exige contraseña activa; la clave solo con permiso de lectura, en variable de entorno).
 - [ ] Más claridad por par: fiabilidad de la señal, qué la invalidaría y lista de comprobación antes de operar.

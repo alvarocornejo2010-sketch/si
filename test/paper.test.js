@@ -164,3 +164,31 @@ test('sanitize: descarta operaciones dañadas y reinicia si el formato no vale',
   assert.equal(P.sanitize(null, T0).trades.length, 0);
   assert.equal(P.create(-5).startBalance, P.DEFAULT_BALANCE);
 });
+
+test('reduce: vender una parte deja el resto abierto y el dinero cuadra', () => {
+  const acc = P.create(10000, T0);
+  P.open(acc, { id: 'aaaa1', key: 'dex:x', kind: 'dex', amount: 1000, price: 1, liquidityUsd: 1e6, now: T0 });
+  const t = acc.trades[0];
+  const qty0 = t.qty;
+  const before = P.summary(acc);
+  const part = P.reduce(acc, 'aaaa1', 0.25, { price: 1.2, liquidityUsd: 1e6, reason: 'copy', now: T0 + 1, newId: 'bbbb1' });
+  close(part.qty, qty0 * 0.25);
+  close(part.amount, 250);
+  assert.equal(part.status, 'closed');
+  assert.equal(part.reason, 'copy');
+  assert.equal(part.parentId, 'aaaa1');
+  close(t.qty, qty0 * 0.75);
+  close(t.amount, 750);
+  assert.equal(t.status, 'open');
+  close(acc.cash, 9000 + part.exitNet);
+  // vender el resto al mismo precio: el resultado total es el de vender todo de una vez (salvo el impacto, que es menor por partes)
+  P.mark(t, 1.2, 1e6);
+  const s = P.summary(acc);
+  assert.ok(s.totalPnl > before.totalPnl);
+  assert.equal(P.reduce(acc, 'aaaa1', 0.5, { price: 1.2, newId: 'MAL ID' }), null);
+  assert.equal(P.reduce(acc, 'aaaa1', 0, { price: 1.2, newId: 'cccc1' }), null);
+  const all = P.reduce(acc, 'aaaa1', 1, { price: 1.3, now: T0 + 2 });
+  assert.equal(all.id, 'aaaa1');
+  assert.equal(acc.trades.filter((x) => x.status === 'open').length, 0);
+  assert.equal(P.sanitize(JSON.parse(JSON.stringify(acc))).trades.length, 2);
+});

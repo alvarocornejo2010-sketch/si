@@ -1843,3 +1843,135 @@ body[data-source='server'] [data-local-only] {
   gap: 10px;
   align-items: center;
 }
+
+/* ───────── Copytrading ───────── */
+
+.copy__status {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.copy__status[data-state='error'] {
+  color: var(--avoid);
+}
+.copy__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
+}
+@media (max-width: 900px) {
+  .copy__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.copy__sub {
+  margin-bottom: 10px;
+  font-size: 14px;
+}
+.copy__wallets,
+.copy__feed {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.copy__wallet {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+.copy__whead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.copy__wname {
+  font-weight: 700;
+}
+.copy__addr {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.copy__addr a {
+  color: var(--accent);
+}
+.copy__wstats {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.copy__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.copy__controls select,
+.copy__controls input,
+.copy__add input {
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+}
+.copy__controls input {
+  width: 90px;
+}
+.copy__add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 8px;
+}
+@media (max-width: 560px) {
+  .copy__add {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.copy__ev {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--rule);
+  font-size: 14px;
+}
+.copy__ev > div {
+  min-width: 0;
+}
+.copy__ev small {
+  display: block;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.copy__ev a {
+  color: inherit;
+  font-weight: 700;
+}
+.copy__chip {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.copy__chip[data-s='copied'] {
+  color: var(--go);
+}
+.copy__chip[data-s='failed'] {
+  color: var(--avoid);
+}
+.copy__chip[data-s='notified'] {
+  color: var(--wait);
+}
+.copy__empty {
+  font-size: 14px;
+  color: var(--ink-2);
+}

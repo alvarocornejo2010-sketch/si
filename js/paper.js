@@ -171,6 +171,25 @@
     return t;
   }
 
+  /**
+   * Vende una parte (`fraction`, de 0 a 1) de una operación abierta. La parte vendida queda en el historial como
+   * una operación cerrada propia (con id `newId`); el resto sigue abierto con la cantidad y el coste reducidos.
+   * Con fraction >= 0,999 se cierra entera. Devuelve la operación cerrada (la parte vendida) o null.
+   */
+  function reduce(acc, id, fraction, { price, liquidityUsd, reason = 'manual', now = Date.now(), newId }) {
+    const t = acc.trades.find((x) => x.id === id && x.status === 'open');
+    if (!t || !pos(price) || !(fraction > 0)) return null;
+    if (fraction >= 0.999) return close(acc, id, { price, liquidityUsd, reason, now });
+    if (typeof newId !== 'string' || !/^[a-z0-9]{4,24}$/.test(newId)) return null;
+    const part = { ...t, id: newId, amount: t.amount * fraction, qty: t.qty * fraction, feeIn: (t.feeIn || 0) * fraction, slipIn: (t.slipIn || 0) * fraction, parentId: t.id };
+    t.amount *= 1 - fraction;
+    t.qty *= 1 - fraction;
+    t.feeIn = (t.feeIn || 0) * (1 - fraction);
+    t.slipIn = (t.slipIn || 0) * (1 - fraction);
+    acc.trades.splice(acc.trades.indexOf(t) + 1, 0, part);
+    return close(acc, newId, { price, liquidityUsd, reason, now });
+  }
+
   /** Actualiza el último precio y los extremos alcanzados. */
   function mark(t, price, liquidityUsd) {
     if (!pos(price)) return;
@@ -260,5 +279,5 @@
     };
   }
 
-  return { VERSION, DEFAULT_BALANCE, MAX_TRADES, COSTS, create, sanitize, buyFill, sellFill, open, valueOf, close, mark, scanCandles, liveHit, ifHeld, summary };
+  return { VERSION, DEFAULT_BALANCE, MAX_TRADES, COSTS, create, sanitize, buyFill, sellFill, open, valueOf, close, reduce, mark, scanCandles, liveHit, ifHeld, summary };
 });

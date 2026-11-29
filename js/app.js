@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const { Strategy, MarketData, ChartView, Models, Dex, Paper, Account } = window;
+  const { Strategy, MarketData, ChartView, Models, Dex, Paper, Account, Copy } = window;
 
   // ───────────────────────── Constantes ─────────────────────────
 
@@ -16,6 +16,9 @@
   const STORE_KEY = 'radar-trading:v1';
   const LOG_KEY = 'radar-trading:log:v1';
   const PAPER_KEY = 'radar-trading:paper:v1';
+  const COPY_KEY = 'radar-trading:copy:v1';
+  const COPY_EVERY_MS = 45000;
+  const MAX_WALLETS = 15;
 
   const TF_LABEL = { '15m': '15 min', '1h': '1 h', '4h': '4 h', '1d': '1 día' };
   const WORD = { ENTRAR: 'Entrar', ESPERAR: 'Esperar', EVITAR: 'Evitar' };
@@ -1150,7 +1153,7 @@
   // ───────────────────────── Cartera (dinero ficticio) ─────────────────────────
 
   const newId = () => `${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`.slice(0, 20);
-  const REASON = { manual: 'Vendida por ti', stop: 'Saltó el stop', target: 'Objetivo alcanzado' };
+  const REASON = { manual: 'Vendida por ti', stop: 'Saltó el stop', target: 'Objetivo alcanzado', copy: 'El trader vendió' };
 
   function duration(ms) {
     const m = Math.max(0, Math.round(ms / 60000));
@@ -1353,6 +1356,298 @@
     state.posSignal = {};
     state.ticketFor = null;
     renderAll();
+  }
+
+  // ───────────────────────── Copytrading ─────────────────────────
+
+  const COPY_MODES = { notify: 'Solo avisar', auto: 'Copiar automáticamente', off: 'En pausa' };
+
+  function loadCopy() {
+    const raw = store.get(COPY_KEY) || {};
+    const wallets = (Array.isArray(raw.wallets) ? raw.wallets : Copy.SUGGESTED_WALLETS.map((w) => ({ ...w, mode: 'notify', amount: 100 })))
+      .filter((w) => w && Copy.ADDR_RE.test(w.address))
+      .slice(0, MAX_WALLETS)
+      .map((w) => ({ address: w.address, name: String(w.name || w.address.slice(0, 6)).slice(0, 30), mode: COPY_MODES[w.mode] ? w.mode : 'notify', amount: num(w.amount, 1, 1e7, 100) }));
+    return {
+      rpc: typeof raw.rpc === 'string' && /^https:\/\/[^\s]+$/i.test(raw.rpc) ? raw.rpc.slice(0, 300) : Copy.DEFAULT_RPC,
+      wallets: wallets.filter((w, i, a) => a.findIndex((x) => x.address === w.address) === i),
+      lastSig: raw.lastSig && typeof raw.lastSig === 'object' ? raw.lastSig : {},
+      events: Array.isArray(raw.events) ? raw.events.filter((e) => e && typeof e.signature === 'string').slice(0, 100) : [],
+    };
+  }
+  const copy = loadCopy();
+  const saveCopy = () => store.set(COPY_KEY, copy);
+  const copyRun = { busy: false, nextAt: 0, lastAt: 0, error: null, walletErr: {}, startedAt: Date.now() };
+
+  const walletOf = (addr) => copy.wallets.find((w) => w.address === addr);
+  const openCopies = (addr, mint) => paper.trades.filter((t) => t.status === 'open' && t.copy && t.copy.wallet === addr && t.key === Dex.keyOf(mint));
+
+  /** Precio de SOL en dólares: el de Binance si está en la lista; si no, el de DexScreener. */
+  async function solUsd() {
+    const p = priceOf('SOLUSDT');
+    if (p) return p;
+    try {
+      const m = await Dex.fetchTokens([Copy.WSOL]);
+      return m[Copy.WSOL] ? m[Copy.WSOL].priceUsd : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** Copia una compra en la cartera ficticia. Devuelve { ok, error? }. */
+  function copyBuy(ev, w, { manual = false } = {}) {
+    const meta = state.dexMeta[ev.mint];
+    const fresh = manual || Date.now() - (ev.time || 0) < 180000;
+    // Al copiar en el momento, entras al precio de mercado de ahora (normalmente peor que el del trader, que entró
+    // antes); al ponerte al día con operaciones de cuando la web estaba cerrada, se usa el precio al que compró él.
+    const price = manual ? meta && meta.priceUsd : fresh ? (meta && meta.priceUsd) || ev.priceUsd : ev.priceUsd || (meta && meta.priceUsd);
+    if (!(price > 0)) return { ok: false, error: 'sin precio de la moneda' };
+    if (openCopies(w.address, ev.mint).length >= 3) return { ok: false, error: 'ya tienes 3 copias abiertas de esta moneda' };
+    const r = Paper.open(paper, {
+      id: newId(),
+      key: Dex.keyOf(ev.mint),
+      kind: 'dex',
+      symbol: ev.symbol || (meta && meta.symbol) || ev.mint.slice(0, 4),
+      name: meta ? meta.name : '',
+      amount: w.amount,
+      price,
+      liquidityUsd: meta ? meta.liquidityUsd : null,
+      stopPct: null,
+      targetPct: null,
+      now: fresh ? Date.now() : ev.time,
+    });
+    if (!r.ok) return { ok: false, error: r.error };
+    r.trade.copy = { wallet: w.address, name: w.name, sig: ev.signature, traderPrice: ev.priceUsd || null };
+    savePaper();
+    return { ok: true };
+  }
+
+  /** Vende en la cartera la misma parte que vendió el trader. Devuelve cuántas operaciones se tocaron. */
+  function copySell(ev, w, { manual = false } = {}) {
+    const meta = state.dexMeta[ev.mint];
+    const fresh = manual || Date.now() - (ev.time || 0) < 180000;
+    const price = fresh ? (meta && meta.priceUsd) || ev.priceUsd : ev.priceUsd || (meta && meta.priceUsd);
+    if (!(price > 0)) return 0;
+    let n = 0;
+    for (const t of openCopies(w.address, ev.mint)) {
+      const done = Paper.reduce(paper, t.id, manual ? 1 : ev.soldFraction || 1, { price, liquidityUsd: meta ? meta.liquidityUsd : t.lastLiq, reason: 'copy', now: fresh ? Date.now() : ev.time, newId: newId() });
+      if (done) n++;
+    }
+    if (n) savePaper();
+    return n;
+  }
+
+  /** Revisa las billeteras seguidas, registra sus operaciones nuevas, avisa y copia según el modo de cada una. */
+  async function pollCopy() {
+    const active = copy.wallets.filter((w) => w.mode !== 'off');
+    if (copyRun.busy || !active.length) return;
+    copyRun.busy = true;
+    renderCopyStatus();
+    const sol = await solUsd();
+    const fresh = [];
+    copyRun.error = null;
+    for (const w of active) {
+      try {
+        const r = await Copy.poll({ rpcUrl: copy.rpc, wallet: w.address, lastSig: copy.lastSig[w.address], solUsd: sol });
+        copy.lastSig[w.address] = r.lastSig;
+        delete copyRun.walletErr[w.address];
+        for (const ev of r.events) if (!copy.events.some((e) => e.signature === ev.signature)) fresh.push({ ...ev, name: w.name });
+      } catch (e) {
+        copyRun.walletErr[w.address] = e.message;
+        if (e.code === 'forbidden' || e.code === 'network' || e.code === 'bad-rpc') {
+          copyRun.error = e.message;
+          break; // el RPC no funciona: no tiene sentido seguir con el resto
+        }
+      }
+    }
+    if (fresh.length) {
+      try {
+        Object.assign(state.dexMeta, await Dex.fetchTokens(fresh.map((e) => e.mint)));
+      } catch (_) {
+        /* sin precio actual se usará el del trader */
+      }
+      for (const ev of fresh.sort((a, b) => (a.time || 0) - (b.time || 0))) handleCopyEvent(ev);
+    }
+    copy.events = copy.events.slice(0, 100);
+    saveCopy();
+    copyRun.busy = false;
+    copyRun.lastAt = Date.now();
+    copyRun.nextAt = Date.now() + COPY_EVERY_MS;
+    if (fresh.length) renderAll();
+    else renderCopy();
+  }
+
+  function handleCopyEvent(ev) {
+    const w = walletOf(ev.wallet);
+    if (!w) return;
+    const meta = state.dexMeta[ev.mint];
+    const sym = (meta && meta.symbol) || `${ev.mint.slice(0, 4)}…`;
+    const rec = { signature: ev.signature, wallet: ev.wallet, name: w.name, side: ev.side, mint: ev.mint, symbol: sym, usd: ev.usd, priceUsd: ev.priceUsd, soldFraction: ev.soldFraction, time: ev.time || Date.now(), status: 'notified', note: '' };
+    const size = ev.usd ? ` por ${fmtUsd(ev.usd)}` : '';
+    let title;
+    let body;
+    if (ev.side === 'buy') {
+      title = `${w.name} compró ${sym}${size}`;
+      if (w.mode === 'auto') {
+        const r = copyBuy({ ...ev, symbol: sym }, w);
+        rec.status = r.ok ? 'copied' : 'failed';
+        rec.note = r.ok ? `copiada con ${fmtUsd(w.amount)}` : r.error;
+        body = r.ok ? `Copiado en tu cartera ficticia con ${fmtUsd(w.amount)}.` : `No se pudo copiar: ${r.error}.`;
+      } else body = `Pulsa “Copiar” en Copytrading para comprar tú con ${fmtUsd(w.amount)} ficticios.`;
+    } else {
+      const pct = ev.soldFraction ? `el ${fmtNum(ev.soldFraction * 100, 0)} % de ` : '';
+      title = `${w.name} vendió ${pct}${sym}${size}`;
+      const held = openCopies(w.address, ev.mint).length;
+      if (w.mode === 'auto' && held) {
+        const n = copySell(ev, w);
+        rec.status = n ? 'copied' : 'failed';
+        rec.note = n ? 'vendida la misma parte' : 'sin precio para vender';
+        body = n ? 'Vendida la misma parte en tu cartera ficticia.' : 'No se pudo vender: sin precio.';
+      } else {
+        rec.note = held ? 'tienes copias abiertas' : 'no tenías esta moneda';
+        body = held ? 'Tienes copias abiertas de esta moneda: pulsa “Vender” en Copytrading si quieres seguirle.' : 'No tenías esta moneda copiada.';
+      }
+    }
+    copy.events.unshift(rec);
+    deliver({ signal: ev.side === 'buy' ? 'ENTRAR' : 'EVITAR', title, body, symbol: Dex.keyOf(ev.mint) }, ev.side === 'buy' ? 'entry' : 'exit', settings.alerts.enabled);
+  }
+
+  function renderCopyStatus() {
+    const el = $('copy-status');
+    const active = copy.wallets.filter((w) => w.mode !== 'off').length;
+    el.dataset.state = copyRun.error ? 'error' : 'ok';
+    el.textContent = copyRun.error
+      ? `${copyRun.error}.`
+      : !active
+        ? 'Sin billeteras activas.'
+        : copyRun.busy
+          ? `Revisando ${active} billetera${active === 1 ? '' : 's'}…`
+          : copyRun.lastAt
+            ? `Revisa ${active} billetera${active === 1 ? '' : 's'} cada ${COPY_EVERY_MS / 1000} s · última revisión ${ago(copyRun.lastAt)}`
+            : 'Preparando…';
+  }
+
+  function renderCopy() {
+    renderCopyStatus();
+    const stats = Copy.statsByWallet(paper.trades);
+    $('copy-wallets').innerHTML = copy.wallets.length
+      ? copy.wallets
+          .map((w) => {
+            const st = stats[w.address];
+            const err = copyRun.walletErr[w.address];
+            const statsText = st
+              ? `Copiándole: ${st.closed} cerrada${st.closed === 1 ? '' : 's'}, <span class="${pnlClass(st.pnl)}">${money(st.pnl)}</span>${st.winRate === null ? '' : `, ${fmtNum(st.winRate, 0)} % de aciertos`}${st.open ? ` · ${st.open} abierta${st.open === 1 ? '' : 's'}` : ''}`
+              : 'Aún no has copiado ninguna operación suya.';
+            return (
+              `<li class="copy__wallet"><div class="copy__whead"><span class="copy__wname">${esc(w.name)}</span>` +
+              `<span class="copy__addr"><code>${esc(w.address.slice(0, 4))}…${esc(w.address.slice(-4))}</code> · ` +
+              `<a href="https://kolscan.io/account/${esc(w.address)}" target="_blank" rel="noopener noreferrer">kolscan</a> · ` +
+              `<a href="https://solscan.io/account/${esc(w.address)}" target="_blank" rel="noopener noreferrer">solscan</a></span></div>` +
+              `<p class="copy__wstats">${statsText}${err ? ` <span class="neg">· ${esc(err)}</span>` : ''}</p>` +
+              `<div class="copy__controls"><select data-copy-mode="${esc(w.address)}" aria-label="Qué hacer cuando ${esc(w.name)} opere">` +
+              Object.entries(COPY_MODES).map(([k, v]) => `<option value="${k}" ${w.mode === k ? 'selected' : ''}>${v}</option>`).join('') +
+              `</select><label>$ por operación <input data-copy-amount="${esc(w.address)}" inputmode="decimal" value="${w.amount}" /></label>` +
+              `<button type="button" class="btn btn--quiet btn--small" data-copy-remove="${esc(w.address)}">Dejar de seguir</button></div></li>`
+            );
+          })
+          .join('')
+      : '<li class="copy__empty">No sigues a nadie todavía. Añade la billetera de un trader abajo.</li>';
+
+    const CHIP = { copied: 'Copiada', notified: 'Aviso', failed: 'No copiada' };
+    $('copy-feed').innerHTML = copy.events.length
+      ? copy.events
+          .slice(0, 40)
+          .map((e, i) => {
+            const w = walletOf(e.wallet);
+            const held = w ? openCopies(w.address, e.mint).length : 0;
+            const action =
+              e.status === 'notified' && w && e.side === 'buy'
+                ? `<button type="button" class="btn btn--small" data-copy-do="${i}">Copiar (${fmtUsd(w.amount)})</button>`
+                : e.status === 'notified' && w && e.side === 'sell' && held
+                  ? `<button type="button" class="btn btn--small" data-copy-do="${i}">Vender</button>`
+                  : `<span class="copy__chip" data-s="${e.status}">${CHIP[e.status] || e.status}</span>`;
+            const what = e.side === 'buy' ? 'compró' : `vendió${e.soldFraction ? ` el ${fmtNum(e.soldFraction * 100, 0)} %` : ''}`;
+            return (
+              `<li class="copy__ev"><div>${esc(e.name)} ${what} <a href="https://dexscreener.com/solana/${esc(e.mint)}" target="_blank" rel="noopener noreferrer">${esc(e.symbol)}</a>` +
+              `${e.usd ? ` · ${fmtUsd(e.usd)}` : ''}<small>${ago(e.time)}${e.priceUsd ? ` · a ${fmtPrice(e.priceUsd)}` : ''}${e.note ? ` · ${esc(e.note)}` : ''}</small></div>${action}</li>`
+            );
+          })
+          .join('')
+      : '<li class="copy__empty">Aquí aparecerá cada compra y venta de los traders que sigues desde que abriste la app (y las que hicieron mientras estaba cerrada, hasta las 25 últimas por billetera).</li>';
+  }
+
+  async function copyManual(i) {
+    const e = copy.events[i];
+    const w = e && walletOf(e.wallet);
+    if (!e || !w || e.status !== 'notified') return;
+    try {
+      Object.assign(state.dexMeta, await Dex.fetchTokens([e.mint]));
+    } catch (_) {
+      /* se intentará con el precio que ya haya */
+    }
+    if (e.side === 'buy') {
+      const r = copyBuy(e, w, { manual: true });
+      e.status = r.ok ? 'copied' : 'failed';
+      e.note = r.ok ? `copiada a mano con ${fmtUsd(w.amount)}` : r.error;
+      toast({ signal: r.ok ? 'ENTRAR' : 'ESPERAR', title: r.ok ? `Copiada la compra de ${e.symbol}` : 'No se pudo copiar', body: r.ok ? `Compra simulada de ${fmtUsd(w.amount)} al precio actual.` : r.error });
+    } else {
+      const n = copySell(e, w, { manual: true });
+      e.status = n ? 'copied' : 'failed';
+      e.note = n ? 'vendida a mano' : 'sin precio para vender';
+    }
+    saveCopy();
+    renderAll();
+  }
+
+  function bindCopy() {
+    $('copy-form').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const addr = $('copy-addr').value.trim();
+      const name = $('copy-name').value.trim() || `${addr.slice(0, 4)}…${addr.slice(-4)}`;
+      if (!Copy.ADDR_RE.test(addr)) return void ($('copy-msg').textContent = 'Esa no parece una dirección de Solana (32 a 44 letras y números, sin 0, O, I ni l).');
+      if (walletOf(addr)) return void ($('copy-msg').textContent = 'Ya sigues esa billetera.');
+      if (copy.wallets.length >= MAX_WALLETS) return void ($('copy-msg').textContent = `Como máximo ${MAX_WALLETS} billeteras: el RPC gratuito no da para más.`);
+      copy.wallets.push({ address: addr, name: name.slice(0, 30), mode: 'notify', amount: 100 });
+      $('copy-addr').value = '';
+      $('copy-name').value = '';
+      $('copy-msg').textContent = '';
+      saveCopy();
+      renderCopy();
+      copyRun.nextAt = 0; // revisar ya (la primera vez solo fija el punto de partida)
+    });
+    $('copy').addEventListener('change', (ev) => {
+      const m = ev.target.closest('[data-copy-mode]');
+      const a = ev.target.closest('[data-copy-amount]');
+      if (m) {
+        const w = walletOf(m.dataset.copyMode);
+        if (w && COPY_MODES[m.value]) w.mode = m.value;
+      } else if (a) {
+        const w = walletOf(a.dataset.copyAmount);
+        if (w) w.amount = num(parseNum(a.value), 1, 1e7, w.amount);
+      } else return;
+      saveCopy();
+      setTimeout(renderCopy); // no repintar mientras el campo pierde el foco
+    });
+    $('copy').addEventListener('click', (ev) => {
+      const rm = ev.target.closest('[data-copy-remove]');
+      const doIt = ev.target.closest('[data-copy-do]');
+      if (rm) {
+        const w = walletOf(rm.dataset.copyRemove);
+        if (!w || !confirm(`¿Dejar de seguir a ${w.name}? Sus copias abiertas se mantienen en tu cartera.`)) return;
+        copy.wallets = copy.wallets.filter((x) => x.address !== w.address);
+        delete copy.lastSig[w.address];
+        saveCopy();
+        renderCopy();
+      } else if (doIt) copyManual(Number(doIt.dataset.copyDo));
+    });
+    $('copy-rpc').addEventListener('change', () => {
+      const v = $('copy-rpc').value.trim();
+      copy.rpc = /^https:\/\/[^\s]+$/i.test(v) ? v.slice(0, 300) : Copy.DEFAULT_RPC;
+      $('copy-rpc').value = copy.rpc;
+      copyRun.error = null;
+      saveCopy();
+      copyRun.nextAt = 0;
+    });
   }
 
   // ───────────────────────── Memecoins: búsqueda y lista ─────────────────────────
@@ -1680,6 +1975,7 @@
     renderFactors();
     checkTrades();
     renderPortfolio();
+    renderCopy();
     renderPlan();
     renderChart();
     renderLog();
@@ -1703,6 +1999,7 @@
     $('a-sound').checked = settings.alerts.sound;
     $('a-avoid').checked = settings.alerts.avoid;
     $('d-demo').checked = settings.demo;
+    $('copy-rpc').value = copy.rpc;
     renderModelList();
   }
 
@@ -1969,6 +2266,7 @@
       renderPlan();
     });
     bindPaper();
+    bindCopy();
 
     $('opt-ma').addEventListener('change', () => {
       settings.view.ma = $('opt-ma').checked;
@@ -2122,6 +2420,9 @@
       if (state.log[i]) el.textContent = ago(state.log[i].t);
     });
     if (!state.refreshing && state.nextAt && Date.now() >= state.nextAt && !document.hidden) refresh();
+    // Las billeteras se revisan también con la pestaña en segundo plano, para avisar aunque no la estés mirando.
+    if (!copyRun.busy && Date.now() >= copyRun.nextAt && (state.lastOk || Date.now() - copyRun.startedAt > 15000)) pollCopy();
+    else if (Date.now() % 10000 < 1000) renderCopyStatus();
   }
 
   async function init() {

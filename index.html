@@ -59,6 +59,37 @@
         </details>
       </section>
 
+      <section class="panel book copy" id="copy" aria-labelledby="copy-title">
+        <div class="book__head">
+          <div>
+            <h2 class="book__title" id="copy-title">Copytrading <span class="tag tag--quiet">simulado</span></h2>
+            <p class="book__hint">Sigue billeteras de Solana: cuando compran o venden te avisa y, si quieres, copia la operación en tu cartera ficticia.</p>
+          </div>
+          <p class="copy__status" id="copy-status" role="status"></p>
+        </div>
+        <div class="copy__grid">
+          <div>
+            <h3 class="copy__sub">Traders que sigues</h3>
+            <ol class="copy__wallets" id="copy-wallets"></ol>
+            <form class="copy__add" id="copy-form">
+              <input id="copy-name" placeholder="Nombre (p. ej. Cupsey)" maxlength="30" autocomplete="off" aria-label="Nombre del trader" />
+              <input id="copy-addr" placeholder="Dirección de su billetera de Solana" spellcheck="false" autocomplete="off" aria-label="Dirección de la billetera" />
+              <button class="btn" type="submit">Seguir</button>
+            </form>
+            <p class="pos-error" id="copy-msg" role="alert"></p>
+            <p class="book__hint">
+              ¿A quién seguir? Los rankings de <a href="https://kolscan.io/leaderboard" target="_blank" rel="noopener noreferrer">kolscan.io</a> y
+              <a href="https://gmgn.ai" target="_blank" rel="noopener noreferrer">gmgn.ai</a> muestran a los traders más rentables y sus billeteras.
+              Su ganancia no es la tuya: al copiar entras después y a peor precio. Por eso aquí se mide cuánto habrías ganado tú copiando a cada uno.
+            </p>
+          </div>
+          <div>
+            <h3 class="copy__sub">Actividad</h3>
+            <ol class="copy__feed" id="copy-feed"></ol>
+          </div>
+        </div>
+      </section>
+
       <main class="layout">
         <div class="side">
           <section aria-labelledby="board-title">
@@ -217,6 +248,12 @@
           <div><button class="btn btn--small" type="button" id="a-test">Probar aviso</button></div>
         </fieldset>
 
+        <fieldset class="group">
+          <legend>Copytrading</legend>
+          <label class="field">RPC de Solana <input id="copy-rpc" inputmode="url" autocomplete="off" spellcheck="false" /></label>
+          <p class="group__hint">Por defecto, el RPC público de Solana (gratis, con límite de consultas). Si da errores, crea uno gratuito en Helius o QuickNode y pega aquí su dirección https.</p>
+        </fieldset>
+
         <fieldset class="group" data-local-only>
           <legend>Datos</legend>
           <label class="check"><input type="checkbox" id="d-demo" /> Usar datos de demostración (precios simulados)</label>
@@ -235,6 +272,7 @@
     <script src="js/account.js"></script>
     <script src="js/dex.js"></script>
     <script src="js/paper.js"></script>
+    <script src="js/copy.js"></script>
     <script src="js/data.js"></script>
     <script src="js/chart.js"></script>
     <script src="js/app.js"></script>

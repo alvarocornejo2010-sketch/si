@@ -10,6 +10,7 @@ const { Scheduler } = require('./scheduler.js');
 const { createApi } = require('./api.js');
 const { createTelegramNotifier } = require('./notifier.js');
 const { startKeepAlive } = require('./keepalive.js');
+const { createCopyWatch } = require('./copywatch.js');
 const Models = require('../js/models.js');
 const MarketData = require('../js/data.js');
 
@@ -41,7 +42,7 @@ function buildRegistry(config) {
  * Crea el servidor sin arrancarlo. Las dependencias (fuente de datos, notificador, reloj) se pueden
  * sustituir, lo que permite probarlo entero con un reloj simulado.
  */
-function createApp(config, { source, notifier, now = Date.now, log, keepAliveDeps = {} } = {}) {
+function createApp(config, { source, notifier, now = Date.now, log, keepAliveDeps = {}, copyFetch } = {}) {
   const logger = log || makeLogger(process.env.LOG_LEVEL);
   const store = Store.open(config.dbFile);
   const registry = buildRegistry(config);
@@ -53,6 +54,22 @@ function createApp(config, { source, notifier, now = Date.now, log, keepAliveDep
   const scheduler = new Scheduler({ intervals: config.intervals, delaySec: config.cycleDelaySec, runCycle: (t) => watcher.runCycle(t), now, log: logger });
   let liveTimer = null;
   let keepAlive = null;
+  // Copytrading: solo tiene sentido con Telegram (es para avisar con la web cerrada).
+  const copyWatch =
+    config.copy && notif
+      ? createCopyWatch({
+          ...config.copy,
+          notifier: notif,
+          log: logger,
+          fetchImpl: copyFetch,
+          solPrice: async () => {
+            const cs = watcher.getCandles('SOLUSDT', config.intervals[0]);
+            if (cs && cs.length) return cs[cs.length - 1].close;
+            const k = await MarketData.fetchKlines('SOLUSDT', '15m', 1);
+            return k.length ? k[k.length - 1].close : null;
+          },
+        })
+      : null;
 
   return {
     config,
@@ -61,6 +78,7 @@ function createApp(config, { source, notifier, now = Date.now, log, keepAliveDep
     scheduler,
     server,
     registry,
+    copyWatch,
     address: () => server.address(),
 
     async start() {
@@ -70,6 +88,7 @@ function createApp(config, { source, notifier, now = Date.now, log, keepAliveDep
       });
       scheduler.start();
       if (config.keepAlive) keepAlive = startKeepAlive({ ...config.keepAlive, log: logger, ...keepAliveDeps });
+      if (copyWatch) copyWatch.start();
       if (config.liveRefreshSec > 0) {
         liveTimer = setInterval(() => watcher.refreshLive(now()).catch(() => {}), config.liveRefreshSec * 1000);
         liveTimer.unref();
@@ -80,6 +99,7 @@ function createApp(config, { source, notifier, now = Date.now, log, keepAliveDep
       scheduler.stop();
       if (liveTimer) clearInterval(liveTimer);
       if (keepAlive) keepAlive.stop();
+      if (copyWatch) await copyWatch.stop();
       await new Promise((resolve) => {
         server.close(() => resolve());
         if (server.closeAllConnections) server.closeAllConnections();
@@ -112,6 +132,7 @@ async function main() {
   log('info', `Telegram: ${config.telegram ? 'activado' : 'sin configurar (los avisos solo se ven en la web)'}. Modelos remotos: ${config.remoteModels.length}.`);
   log(config.auth ? 'info' : 'warn', config.auth ? `Acceso protegido con contraseña (sesión de ${config.auth.sessionDays} días).` : 'Acceso SIN contraseña: cualquiera con la dirección ve la web y la API. Define APP_PASSWORD para protegerlo.');
   log('info', `Base de datos: ${config.dbFile}`);
+  if (config.copy) log(config.telegram ? 'info' : 'warn', config.telegram ? `Copytrading: avisa por Telegram de ${config.copy.wallets.length} billetera(s) cada ${config.copy.everySec} s.` : 'Copytrading: COPY_WALLETS está definido pero Telegram no, así que no hay a dónde avisar.');
   log('info', config.keepAlive ? `Mantener despierto: se visita a sí mismo cada ${config.keepAlive.everyMin} min (${config.keepAlive.url}).` : 'Mantener despierto: desactivado.');
 
   let closing = false;

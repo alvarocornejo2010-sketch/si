@@ -157,6 +157,9 @@ Al arrancar descarga las velas, analiza la última vela cerrada de cada par y qu
 | `SESSION_DAYS` | `30` | Cuántos días dura la sesión tras entrar (1 a 90) |
 | `SESSION_SECRET` | vacío | Opcional: sal extra para firmar las sesiones |
 | `TRUST_PROXY` | `true` en Render | Confía en `X-Forwarded-For/Proto` del proxy (dirección del cliente y cookie `Secure`) |
+| `COPY_WALLETS` | vacío | Copytrading: billeteras de Solana de las que avisar por Telegram, como `Nombre:dirección,Nombre:dirección` (máximo 15). Necesita Telegram configurado |
+| `COPY_RPC_URL` | RPC público de Solana | RPC para leer las billeteras. Si lleva una clave (Helius, QuickNode), trátala como secreto: solo en el panel de Render |
+| `COPY_POLL_SEC` | `60` | Cada cuántos segundos revisa las billeteras (20 a 600) |
 | `CORS_ORIGIN` | vacío | Origen autorizado si la web se aloja en otro sitio |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error` |
 

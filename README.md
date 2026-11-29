@@ -102,6 +102,20 @@ Todo en una pantalla: arriba tu cartera simulada (empieza con 10 000 $ ficticios
 - **Historial:** cada operación cerrada con su resultado, el motivo y cuánto valdría hoy si la hubieras mantenido.
 - La cantidad sugerida arriesga el % de la cartera que elijas. Se guarda solo en tu navegador ("Guardar copia" y "Cargar copia").
 
+### Copytrading
+
+Sigue billeteras de Solana de traders de memecoins. Cada vez que una compra o vende, la web te avisa y, según lo que elijas para cada trader:
+
+- **Solo avisar:** aparece en "Actividad" con un botón **Copiar** (o **Vender** si tienes su moneda copiada).
+- **Copiar automáticamente:** compra en tu cartera ficticia la cantidad que fijes y, cuando el trader vende, vende la misma parte (si vende la mitad, tú también).
+- **En pausa.**
+
+Lee la cadena directamente (RPC público de Solana, configurable en Ajustes): no depende de ningún servicio de pago. Cuando abres la web después de un rato, se pone al día con lo que hicieron mientras estaba cerrada (hasta 25 operaciones por billetera) y lo copia al precio al que compró el trader, que es el mejor caso posible. Cada trader muestra **cuánto habrías ganado tú copiándole**, que suele ser menos que lo que gana él: entras después y a peor precio.
+
+Para elegir a quién seguir, usa los rankings de [kolscan.io](https://kolscan.io/leaderboard) o [gmgn.ai](https://gmgn.ai) y copia la dirección de la billetera. La lista trae una dirección atribuida a Orangie en listas públicas, **sin verificar**: compruébala antes.
+
+Con la web cerrada, el servidor puede avisarte por **Telegram** (`COPY_WALLETS`, ver `docs/SERVIDOR.md`).
+
 ### Monedas
 
 - **Binance:** las principales y las memecoins que cotizan allí (PEPE, SHIB, BONK, WIF, FLOKI, PENGU, TRUMP, PNUT…).
@@ -150,6 +164,7 @@ index.html          Página
 css/style.css       Estilos (claro y oscuro automáticos)
 js/indicators.js    EMA, RSI, MACD, Bollinger, ATR, ADX
 js/paper.js         Cartera de dinero ficticio: compras, ventas, costes, stops y estadísticas
+js/copy.js          Copytrading: lee compras y ventas de billeteras de Solana desde la cadena
 js/dex.js           Memecoins de Solana: DexScreener (precio, búsqueda) y GeckoTerminal (velas)
 js/account.js       Cálculos de riesgo y tamaño de posición (se reutilizarán al conectar una cuenta real)
 server/auth.js      Contraseña de acceso (cookie firmada y freno a intentos)
