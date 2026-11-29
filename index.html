@@ -38,36 +38,46 @@
 
       <div id="banner" hidden></div>
 
+      <section class="panel book" id="book" aria-labelledby="book-title">
+        <div class="book__head">
+          <div>
+            <h2 class="book__title" id="book-title">Mi cartera <span class="tag tag--quiet">dinero ficticio</span></h2>
+            <p class="book__hint">Compras simuladas con precios reales, comisiones y deslizamiento incluidos. Se guarda solo en este navegador.</p>
+          </div>
+          <div class="book__tools">
+            <button class="btn btn--quiet btn--small" type="button" id="book-export">Guardar copia</button>
+            <button class="btn btn--quiet btn--small" type="button" id="book-import">Cargar copia</button>
+            <button class="btn btn--quiet btn--small" type="button" id="book-reset">Reiniciar</button>
+            <input type="file" id="book-file" accept="application/json,.json" hidden />
+          </div>
+        </div>
+        <dl class="book__stats" id="book-stats"></dl>
+        <div id="book-open"></div>
+        <details class="book__history" id="book-history-wrap">
+          <summary id="book-history-title">Historial</summary>
+          <div id="book-history"></div>
+        </details>
+      </section>
+
       <main class="layout">
         <div class="side">
           <section aria-labelledby="board-title">
-            <h2 class="side__title" id="board-title">Pares vigilados</h2>
+            <h2 class="side__title" id="board-title">Mercados</h2>
             <div class="panel">
               <ol class="rows" id="rows"></ol>
             </div>
           </section>
 
-          <section aria-labelledby="acct-title" id="account">
-            <div class="side__head">
-              <h2 class="side__title" id="acct-title">Mi cuenta</h2>
-              <button class="btn btn--small" type="button" id="pos-add">Añadir posición</button>
-            </div>
-            <div class="panel acct">
-              <div class="acct__inputs">
-                <label class="field">Capital <input id="capital" type="number" inputmode="decimal" min="0" step="any" /></label>
-                <label class="field">Riesgo por operación (%) <input id="risk" type="number" inputmode="decimal" min="0.1" max="10" step="0.1" /></label>
-                <label class="field">Riesgo total máximo (%) <input id="risk-max" type="number" inputmode="decimal" min="0.5" max="100" step="0.5" /></label>
-                <label class="field">Comisión por operación (%) <input id="fee" type="number" inputmode="decimal" min="0" max="2" step="0.01" /></label>
-              </div>
-              <div id="acct-summary"></div>
-              <ol class="positions" id="positions"></ol>
-              <div id="acct-warnings"></div>
-              <p class="acct__hint">Estos datos los escribes tú y se guardan solo en este navegador. La web no opera por ti.</p>
-              <div class="acct__tools">
-                <button class="btn btn--quiet btn--small" type="button" id="acct-export">Guardar copia</button>
-                <button class="btn btn--quiet btn--small" type="button" id="acct-import">Cargar copia</button>
-                <input type="file" id="acct-file" accept="application/json,.json" hidden />
-              </div>
+          <section aria-labelledby="dex-title">
+            <h2 class="side__title" id="dex-title">Añadir memecoin de Solana</h2>
+            <div class="panel dexsearch">
+              <form id="dex-form" class="dexsearch__form" role="search">
+                <label class="sr-only" for="dex-q">Nombre, símbolo o contrato</label>
+                <input id="dex-q" placeholder="Nombre, símbolo o contrato" autocomplete="off" spellcheck="false" />
+                <button class="btn" type="submit">Buscar</button>
+              </form>
+              <p class="dexsearch__hint">Si sigues a un trader, pega el contrato que comparte: hay muchas copias con el mismo nombre.</p>
+              <ol class="dexsearch__results" id="dex-results"></ol>
             </div>
           </section>
 
@@ -119,9 +129,21 @@
               <h2 class="section__title" id="plan-title">Plan de operación</h2>
               <p class="section__hint" id="plan-hint"></p>
               <div class="ladder" id="ladder"></div>
-              <p class="section__hint">El tamaño usa el capital, el riesgo y las posiciones de “Mi cuenta”.</p>
-              <div class="calc__out" id="calc-out"></div>
-              <div><button class="btn btn--small" type="button" id="plan-note">Anotar como posición abierta</button></div>
+              <form class="ticket" id="ticket" novalidate>
+                <h3 class="ticket__title" id="ticket-title">Comprar con dinero ficticio</h3>
+                <div class="ticket__fields">
+                  <label class="field">Cantidad a invertir ($) <input id="t-amount" inputmode="decimal" autocomplete="off" /></label>
+                  <label class="field">Riesgo por operación (%) <input id="risk" type="number" inputmode="decimal" min="0.1" max="10" step="0.1" /></label>
+                  <label class="field">Stop de pérdida (%) <input id="t-stop" inputmode="decimal" autocomplete="off" placeholder="vacío = sin stop" /></label>
+                  <label class="field">Objetivo de ganancia (%) <input id="t-target" inputmode="decimal" autocomplete="off" placeholder="vacío = sin objetivo" /></label>
+                </div>
+                <div class="calc__out" id="calc-out"></div>
+                <p class="pos-error" id="t-error" role="alert"></p>
+                <div class="ticket__actions">
+                  <button class="btn btn--primary" type="submit" id="t-buy">Comprar</button>
+                  <button class="btn btn--small" type="button" id="t-suggest">Usar la cantidad sugerida</button>
+                </div>
+              </form>
             </section>
           </div>
 
@@ -142,7 +164,7 @@
         <p>
           Radar de trading es una herramienta educativa. Las señales salen de reglas matemáticas aplicadas a precios pasados: no son
           asesoramiento financiero y no garantizan resultados. Operar con criptomonedas implica riesgo de perder todo el capital.
-          Datos de mercado: API pública de Binance.
+          Datos de mercado: APIs públicas de Binance, DexScreener y GeckoTerminal. Las operaciones de la cartera son simuladas: no se compra nada de verdad.
         </p>
       </footer>
     </div>
@@ -203,32 +225,6 @@
       </div>
     </dialog>
 
-    <dialog class="dialog dialog--narrow" id="pos-dialog" aria-labelledby="pos-title">
-      <form id="pos-form" novalidate>
-        <div class="dialog__head">
-          <h2 id="pos-title">Añadir posición</h2>
-          <button class="btn btn--small" type="button" id="pos-close">Cerrar</button>
-        </div>
-        <div class="dialog__body">
-          <p class="group__hint">Anota una compra al contado que ya hiciste. El stop es obligatorio: sin él no se puede medir cuánto arriesgas.</p>
-          <label class="field">Par <select id="pos-symbol"></select></label>
-          <div class="calc">
-            <label class="field">Cantidad <input id="pos-qty" inputmode="decimal" autocomplete="off" /></label>
-            <label class="field">Precio de entrada <input id="pos-entry" inputmode="decimal" autocomplete="off" /></label>
-            <label class="field">Stop <input id="pos-stop" inputmode="decimal" autocomplete="off" /></label>
-            <label class="field">Objetivo (opcional) <input id="pos-target" inputmode="decimal" autocomplete="off" /></label>
-          </div>
-          <label class="field">Nota (opcional) <input id="pos-note" maxlength="80" autocomplete="off" /></label>
-          <p class="group__hint" id="pos-preview" role="status"></p>
-          <p class="pos-error" id="pos-error" role="alert"></p>
-          <div class="dialog__actions">
-            <button class="btn btn--primary" type="submit">Guardar</button>
-            <button class="btn" type="button" id="pos-cancel">Cancelar</button>
-          </div>
-        </div>
-      </form>
-    </dialog>
-
     <div class="toasts" id="toasts" aria-live="polite"></div>
 
     <script src="vendor/lightweight-charts.standalone.production.js"></script>
@@ -237,6 +233,8 @@
     <script src="js/features.js"></script>
     <script src="js/models.js"></script>
     <script src="js/account.js"></script>
+    <script src="js/dex.js"></script>
+    <script src="js/paper.js"></script>
     <script src="js/data.js"></script>
     <script src="js/chart.js"></script>
     <script src="js/app.js"></script>

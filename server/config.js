@@ -4,7 +4,11 @@ const path = require('node:path');
 const MarketData = require('../js/data.js');
 const Strategy = require('../js/strategy.js');
 
-const DEFAULT_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT', 'LINKUSDT'];
+// Principales y memecoins que cotizan en Binance al contado. Las memecoins solo de Solana (DEX) las sigue la web.
+const DEFAULT_SYMBOLS = [
+  'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT', 'LINKUSDT', 'AVAXUSDT', 'SUIUSDT',
+  'PEPEUSDT', 'SHIBUSDT', 'BONKUSDT', 'WIFUSDT', 'FLOKIUSDT', 'PENGUUSDT', 'TRUMPUSDT', 'PNUTUSDT',
+];
 const MODEL_ID_RE = /^[a-z0-9-]{1,40}$/;
 
 const list = (v) => String(v).split(',').map((x) => x.trim()).filter(Boolean);

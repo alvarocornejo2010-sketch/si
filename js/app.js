@@ -2,27 +2,32 @@
 (function () {
   'use strict';
 
-  const { Strategy, MarketData, ChartView, Models } = window;
+  const { Strategy, MarketData, ChartView, Models, Dex, Paper, Account } = window;
 
   // ───────────────────────── Constantes ─────────────────────────
 
   const REFRESH_MS = 30000;
   const CANDLES_FULL = 1000;
   const CANDLES_MAX = 1200;
-  const MAX_SYMBOLS = 20;
+  const MAX_SYMBOLS = 30;
+  const MAX_DEX = 30;
+  const DEX_CANDLE_BUDGET = 6; // velas de GeckoTerminal por actualización (su límite gratuito es de ~30 consultas por minuto)
   const MAX_LOG = 50;
   const STORE_KEY = 'radar-trading:v1';
   const LOG_KEY = 'radar-trading:log:v1';
-  const ACCOUNT_KEY = 'radar-trading:account:v1';
+  const PAPER_KEY = 'radar-trading:paper:v1';
 
   const TF_LABEL = { '15m': '15 min', '1h': '1 h', '4h': '4 h', '1d': '1 día' };
   const WORD = { ENTRAR: 'Entrar', ESPERAR: 'Esperar', EVITAR: 'Evitar' };
   const POPULAR = [
-    'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT', 'LINKUSDT',
-    'AVAXUSDT', 'LTCUSDT', 'DOTUSDT', 'TRXUSDT', 'NEARUSDT', 'ATOMUSDT',
+    'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT', 'LINKUSDT', 'AVAXUSDT', 'SUIUSDT',
+    // memecoins que también cotizan en Binance al contado
+    'PEPEUSDT', 'SHIBUSDT', 'BONKUSDT', 'WIFUSDT', 'FLOKIUSDT', 'PENGUUSDT', 'TRUMPUSDT', 'PNUTUSDT',
+    'LTCUSDT', 'DOTUSDT', 'TRXUSDT', 'NEARUSDT', 'ATOMUSDT', 'BOMEUSDT',
   ];
   const DEFAULT_SETTINGS = {
-    symbols: POPULAR.slice(0, 8),
+    symbols: POPULAR.slice(0, 18),
+    dex: Dex.DEFAULT_TOKENS.map((t) => ({ mint: t.mint, symbol: t.symbol })),
     interval: '1h',
     demo: false,
     capital: 1000,
@@ -60,14 +65,32 @@
   }
   function fmtPrice(p) {
     if (!Number.isFinite(p)) return '–';
+    if (p > 0 && p < 0.01) {
+      // monedas de fracciones de céntimo (PEPE, BONK…): cuatro cifras significativas
+      const k = `sig-${p < 1e-6 ? 'xs' : 's'}`;
+      if (!nfCache.has(k)) nfCache.set(k, new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4, minimumSignificantDigits: 4 }));
+      return nfCache.get(k).format(p);
+    }
     const d = p >= 100 ? 2 : p >= 1 ? 3 : p >= 0.1 ? 4 : 5;
     return nf(d, d).format(p);
   }
+  /** Dinero en dólares, compacto para cifras grandes (liquidez, capitalización). */
+  function fmtUsd(v, compact = false) {
+    if (!Number.isFinite(v)) return '–';
+    if (compact && Math.abs(v) >= 1e4) {
+      const k = 'usd-compact';
+      if (!nfCache.has(k)) nfCache.set(k, new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }));
+      return `$${nfCache.get(k).format(v)}`;
+    }
+    return `$${nf(2, 2).format(v)}`;
+  }
+  const money = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + fmtUsd(Math.abs(v));
   const fmtNum = (v, d = 2) => (Number.isFinite(v) ? nf(d, d).format(v) : '–');
   const fmtPct = (v, d = 1) => (Number.isFinite(v) ? `${v > 0 ? '+' : v < 0 ? '−' : ''}${nf(d, d).format(Math.abs(v))} %` : '–');
   const fmtSigned = (v) => (v > 0 ? `+${v}` : v < 0 ? `−${Math.abs(v)}` : '0');
   function fmtQty(q) {
     const d = q >= 100 ? 2 : q >= 1 ? 4 : 6;
+    if (q >= 1e6) return nf(0, 0).format(q);
     return nf(0, d).format(q);
   }
   const timeFmt = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -83,8 +106,17 @@
   }
 
   function pretty(sym) {
+    if (Dex.isKey(sym)) return `${dexSymbol(sym)}/USD`;
     const m = /^(.+?)(USDT|USDC|FDUSD|BUSD|EUR|BTC|ETH|BNB|USD)$/.exec(sym);
     return m ? `${m[1]}/${m[2]}` : sym;
+  }
+  /** Símbolo de una memecoin: el que da DexScreener o, mientras carga, el guardado. */
+  function dexSymbol(key) {
+    const mint = Dex.mintOf(key);
+    const meta = state.dexMeta[mint];
+    if (meta) return meta.symbol;
+    const t = settings.dex.find((x) => x.mint === mint);
+    return t ? t.symbol : `${mint.slice(0, 4)}…`;
   }
   const baseOf = (sym) => (pretty(sym).split('/')[0] || sym);
   const quoteOf = (sym) => (pretty(sym).split('/')[1] || '');
@@ -153,20 +185,28 @@
       alerts: { ...d.alerts, ...(saved.alerts || {}) },
       view: { ...d.view, ...(saved.view || {}) },
       models: sanitizeModels(saved.models),
+      dex: Array.isArray(saved.dex)
+        ? saved.dex.filter((t) => t && Dex.MINT_RE.test(t.mint)).map((t) => ({ mint: t.mint, symbol: String(t.symbol || '?').slice(0, 20) }))
+        : d.dex.map((t) => ({ ...t })),
       selected: typeof saved.selected === 'string' ? saved.selected : d.selected,
     };
     s.symbols = [...new Set(s.symbols)].slice(0, MAX_SYMBOLS);
+    s.dex = s.dex.filter((t, i, arr) => arr.findIndex((x) => x.mint === t.mint) === i).slice(0, MAX_DEX);
     if (!s.symbols.length) s.symbols = d.symbols.slice();
-    if (!s.symbols.includes(s.selected)) s.selected = s.symbols[0];
+    if (!s.symbols.includes(s.selected) && !s.dex.some((t) => Dex.keyOf(t.mint) === s.selected)) s.selected = s.symbols[0];
     return s;
   }
 
   const settings = loadSettings();
   const saveSettings = () => store.set(STORE_KEY, settings);
 
-  // Posiciones que la persona anota a mano. Se guardan solo en este navegador.
-  const account = Account.sanitize(store.get(ACCOUNT_KEY));
-  const saveAccount = () => store.set(ACCOUNT_KEY, account);
+  // Cartera de dinero ficticio. Se guarda solo en este navegador.
+  let paper = Paper.sanitize(store.get(PAPER_KEY));
+  const savePaper = () => store.set(PAPER_KEY, paper);
+
+  const dexKeys = () => settings.dex.map((t) => Dex.keyOf(t.mint));
+  /** Todas las monedas de la lista: las de Binance y las memecoins de Solana. */
+  const allSymbols = () => [...settings.symbols, ...dexKeys()];
 
   /** Parámetros de estrategia a partir de los ajustes. */
   const cfg = () => {
@@ -213,6 +253,10 @@
   const remoteInvolved = (a) => (isServer() ? !!(a.models && a.models.some((m) => m.kind === 'remote' && m.status === 'ok')) : hasRemoteActive());
   /** Precio actual de un par: el del servidor (modo servidor) o el de la última vela descargada. */
   const priceOf = (sym) => {
+    if (Dex.isKey(sym)) {
+      const meta = state.dexMeta[Dex.mintOf(sym)];
+      if (meta) return meta.priceUsd;
+    }
     const l = state.live[sym];
     if (l && l.price != null) return l.price;
     const cs = state.candles[sym];
@@ -241,12 +285,90 @@
     backtest: null,
     unread: 0,
     flash: new Set(),
-    posStatus: {}, // id de posición -> estado de la comprobación anterior (para avisar solo de cambios)
-    posSignal: {}, // símbolo -> situación de la señal en la comprobación anterior
-    planSize: null, // última operación sugerida en el plan (para anotarla como posición)
+    posSignal: {}, // símbolo con operación abierta -> situación de la señal en la comprobación anterior
+    planSize: null, // última operación sugerida en el plan
+    dexMeta: {}, // contrato -> precio, liquidez y par principal (DexScreener)
+    dexCandlesAt: {}, // clave -> cuándo se descargaron sus velas
+    ticketFor: null, // moneda para la que se rellenó la ficha de compra
+    dexResults: [], // resultados de la última búsqueda
+    dexLoaded: false, // en modo servidor: ¿ya se descargaron las velas de las memecoins?
   };
 
   // ───────────────────────── Datos ─────────────────────────
+
+  /** Precio de todas las memecoins de la lista (y de las que tengan operaciones abiertas) y velas de las que toquen. */
+  async function refreshDex({ full = false, generation }) {
+    const keys = [...new Set([...dexKeys(), ...paper.trades.filter((t) => t.status === 'open' && t.kind === 'dex').map((t) => t.key)])];
+    if (!keys.length) return;
+    const nowMs = Date.now();
+    if (settings.demo && !isServer()) {
+      for (const k of keys) {
+        const cs = MarketData.demoKlines(k, settings.interval, CANDLES_FULL);
+        state.candles[k] = cs;
+        const mint = Dex.mintOf(k);
+        const t = settings.dex.find((x) => x.mint === mint) || { symbol: mint.slice(0, 4) };
+        state.dexMeta[mint] = { mint, symbol: t.symbol, name: t.symbol, priceUsd: cs[cs.length - 1].close, liquidityUsd: 2_000_000, change24: null, pairAddress: null, url: null, marketCap: null, createdAt: null, demo: true };
+        delete state.errors[k];
+      }
+      return;
+    }
+    let meta;
+    try {
+      meta = await Dex.fetchTokens(keys.map(Dex.mintOf));
+    } catch (e) {
+      if (generation !== state.generation) return;
+      for (const k of keys) if (!state.dexMeta[Dex.mintOf(k)]) state.errors[k] = { msg: `Sin datos de DexScreener: ${e.message}.`, removable: false };
+      return;
+    }
+    if (generation !== state.generation) return;
+    for (const k of keys) {
+      const mint = Dex.mintOf(k);
+      if (meta[mint]) {
+        state.dexMeta[mint] = meta[mint];
+        delete state.errors[k];
+        const saved = settings.dex.find((x) => x.mint === mint);
+        if (saved && saved.symbol !== meta[mint].symbol) {
+          saved.symbol = meta[mint].symbol;
+          saveSettings();
+        }
+      } else if (!state.dexMeta[mint]) {
+        state.errors[k] = { msg: 'No aparece en DexScreener: comprueba el contrato.', removable: true };
+      }
+    }
+    // Velas: la seleccionada primero; se vuelven a pedir solo cuando debería haber una vela nueva.
+    const sec = MarketData.INTERVAL_SEC[settings.interval];
+    const due = keys
+      .filter((k) => {
+        const m = state.dexMeta[Dex.mintOf(k)];
+        if (!m || !m.pairAddress) return false;
+        const cs = state.candles[k];
+        if (full || !cs || !cs.length) return true;
+        const last = cs[cs.length - 1];
+        return nowMs >= (last.time + sec) * 1000 + 20000 && nowMs - (state.dexCandlesAt[k] || 0) > 60000;
+      })
+      .sort((a, b) => (b === state.selected) - (a === state.selected))
+      .slice(0, DEX_CANDLE_BUDGET);
+    await Promise.allSettled(
+      due.map(async (k) => {
+        const cs = await Dex.fetchCandles(state.dexMeta[Dex.mintOf(k)].pairAddress, settings.interval, CANDLES_FULL);
+        if (generation !== state.generation) return;
+        state.candles[k] = cs;
+        state.dexCandlesAt[k] = Date.now();
+      })
+    );
+    // La vela en curso se mueve con el precio en vivo, para que el gráfico y los stops no esperen a la siguiente descarga.
+    for (const k of keys) {
+      const cs = state.candles[k];
+      const m = state.dexMeta[Dex.mintOf(k)];
+      if (!cs || !cs.length || !m) continue;
+      const last = cs[cs.length - 1];
+      if (!last.closed) {
+        last.close = m.priceUsd;
+        last.high = Math.max(last.high, m.priceUsd);
+        last.low = Math.min(last.low, m.priceUsd);
+      }
+    }
+  }
 
   async function loadSymbol(sym, full, generation) {
     const interval = settings.interval;
@@ -303,6 +425,8 @@
 
     state.nextAt = Date.now() + REFRESH_MS;
     renderAll(); // primero lo que ya se sabe; el análisis (con modelos remotos) puede tardar
+    await refreshDex({ full, generation });
+    if (generation !== state.generation) return;
     await analyzeAll({ withAlerts: true, generation });
     renderAll();
   }
@@ -311,9 +435,9 @@
    * Analiza todos los pares con los modelos activos. Es asíncrono porque un modelo puede ser
    * remoto. Solo se aplica el resultado de la llamada más reciente.
    */
-  async function analyzeAll({ withAlerts, generation }) {
+  async function analyzeAll({ withAlerts, generation, symbols: only }) {
     const seq = ++state.analysisSeq;
-    const symbols = settings.symbols.filter((sym) => state.candles[sym]);
+    const symbols = (only || allSymbols()).filter((sym) => state.candles[sym]);
     const results = await Promise.all(
       symbols.map((sym) =>
         Models.analyze(registry, { symbol: sym, interval: settings.interval, candles: state.candles[sym], cfg: cfg(), cache: predictionCache })
@@ -343,6 +467,13 @@
     state.backtest = null;
     await analyzeAll({ withAlerts: false, generation: state.generation });
     renderAll();
+  }
+
+  /** En modo servidor, el servidor analiza Binance; las memecoins se analizan aquí. */
+  async function refreshDexInServerMode(generation, full) {
+    await refreshDex({ full, generation });
+    if (generation !== state.generation) return;
+    await analyzeAll({ withAlerts: true, generation, symbols: dexKeys() });
   }
 
   // ───────────────────────── Modo servidor ─────────────────────────
@@ -380,7 +511,7 @@
     state.server = { config: st.config, lastCycle: st.lastCycle, demo: st.demo, auth: !!st.auth };
     settings.symbols = st.config.symbols.slice();
     if (!st.config.intervals.includes(settings.interval)) settings.interval = st.config.intervals[0];
-    if (!settings.symbols.includes(state.selected)) {
+    if (!allSymbols().includes(state.selected)) {
       state.selected = settings.symbols[0];
       settings.selected = state.selected;
     }
@@ -398,7 +529,7 @@
       state.analysis[sym] = pair;
       state.live[sym] = { price: pair.livePrice, change24: pair.change24 };
     }
-    for (const k of Object.keys(state.analysis)) if (!settings.symbols.includes(k)) delete state.analysis[k];
+    for (const k of Object.keys(state.analysis)) if (!allSymbols().includes(k)) delete state.analysis[k];
     return any;
   }
 
@@ -440,7 +571,11 @@
       state.connection = { state: 'live', details: [] };
       state.lastOk = Date.now();
       renderAll(); // lo ya conocido primero; luego velas y avisos
-      await Promise.allSettled([loadServerCandles(state.selected, generation), loadServerAlerts(generation)]);
+      await Promise.allSettled([
+        Dex.isKey(state.selected) ? null : loadServerCandles(state.selected, generation),
+        loadServerAlerts(generation),
+        refreshDexInServerMode(generation, !state.dexLoaded).then(() => (state.dexLoaded = true)),
+      ]);
     } catch (e) {
       if (generation !== state.generation) return;
       state.connection = { state: 'error', details: [e.message] };
@@ -640,6 +775,10 @@
   }
 
   function change24(sym) {
+    if (Dex.isKey(sym)) {
+      const m = state.dexMeta[Dex.mintOf(sym)];
+      if (m && m.change24 !== null) return m.change24;
+    }
     if (state.live[sym]) return state.live[sym].change24;
     const cs = state.candles[sym];
     if (!cs || cs.length < 3) return null;
@@ -666,9 +805,10 @@
       );
     }
     if (livePrice == null || !a) {
+      const waitWord = livePrice != null ? 'Analizando…' : isServer() && !Dex.isKey(sym) ? 'Esperando análisis' : 'Cargando…';
       return (
         `<li><button class="row" type="button" data-symbol="${esc(sym)}" aria-pressed="${selected}">` +
-        `<span class="row__icon"></span><span class="row__name">${name}<span class="row__word">${isServer() ? 'Esperando análisis' : 'Cargando…'}</span></span><span class="row__price">–</span>` +
+        `<span class="row__icon"></span><span class="row__name">${name}<span class="row__word">${waitWord}</span></span><span class="row__price">${livePrice != null ? fmtPrice(livePrice) : '–'}</span>` +
         `<span class="row__msg"></span></button></li>`
       );
     }
@@ -686,7 +826,7 @@
       return (
         `<li><button class="row" type="button" data-symbol="${esc(sym)}" aria-pressed="${selected}">` +
         `<span class="row__icon"></span><span class="row__name">${name}<span class="row__word">Pocos datos</span></span>` +
-        `<span class="row__price">${fmtPrice(price)}</span><span class="row__msg">Hacen falta unas 200 velas para analizar este par.</span></button></li>`
+        `<span class="row__price">${fmtPrice(price)}</span><span class="row__msg">${Dex.isKey(sym) ? 'Poca historia para analizarla; puedes operar igual.' : 'Hacen falta unas 200 velas para analizar este par.'}</span></button></li>`
       );
     }
     return (
@@ -701,7 +841,11 @@
 
   function renderBoard() {
     const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.symbol : null;
-    $('rows').innerHTML = settings.symbols.map(rowHTML).join('');
+    const dk = dexKeys();
+    $('rows').innerHTML =
+      `<li class="rows__group">Binance${isServer() ? ' · analizadas por el servidor' : ''}</li>` +
+      settings.symbols.map(rowHTML).join('') +
+      (dk.length ? '<li class="rows__group">Memecoins de Solana (DEX)</li>' + dk.map(rowHTML).join('') : '');
     state.flash.clear();
     if (focused) {
       const el = $('rows').querySelector(`[data-symbol="${focused}"]`);
@@ -712,15 +856,23 @@
   // ───────────────────────── Pintado: detalle ─────────────────────────
 
   function renderHero() {
+    renderHeroMain();
+    if (Dex.isKey(state.selected)) $('hero').insertAdjacentHTML('beforeend', dexInfoHTML(state.selected));
+  }
+
+  function renderHeroMain() {
     const sym = state.selected;
     const a = state.analysis[sym];
     const livePrice = priceOf(sym);
-    const demoTag = isDemo() ? '<span class="tag">Datos simulados</span>' : '';
+    const demoData = isDemoData(sym);
+    const demoTag = demoData ? '<span class="tag">Datos simulados</span>' : '';
     if (livePrice == null || !a) {
       const err = state.errors[sym];
+      const msg = err ? err.msg : livePrice != null ? 'Analizando las velas…' : isServer() && !Dex.isKey(sym) ? 'El servidor aún no ha analizado este par. Se actualizará solo.' : 'Cargando el precio…';
       $('hero').innerHTML =
-        `<div class="decision"><div class="decision__top"><h2 class="decision__pair">${esc(pretty(sym))}</h2></div>` +
-        `<p class="decision__why">${err ? esc(err.msg) : isServer() ? 'El servidor aún no ha analizado este par. Se actualizará solo.' : 'Analizando el mercado…'}</p></div>`;
+        `<div class="decision"><div class="decision__top"><h2 class="decision__pair">${esc(pretty(sym))}</h2>` +
+        (livePrice != null ? `<span class="decision__price">${fmtPrice(livePrice)}</span>` : '') +
+        `</div><p class="decision__why">${esc(msg)}</p></div>`;
       return;
     }
     const price = livePrice;
@@ -730,7 +882,7 @@
       $('hero').innerHTML =
         `<div class="decision"><div class="decision__top"><h2 class="decision__pair">${esc(pretty(sym))}</h2>` +
         `<span class="decision__price">${fmtPrice(price)}</span>${demoTag}</div>` +
-        `<p class="decision__why">Este par tiene muy pocas velas para analizarlo con fiabilidad (hacen falta unas 200).</p></div>`;
+        `<p class="decision__why">${Dex.isKey(sym) ? 'Esta moneda tiene muy poca historia para que la estrategia la analice (hacen falta unas 200 velas). Puedes simular una compra igualmente.' : 'Este par tiene muy pocas velas para analizarlo con fiabilidad (hacen falta unas 200).'}</p></div>`;
       return;
     }
     const sec = MarketData.INTERVAL_SEC[settings.interval];
@@ -844,88 +996,168 @@
       : '';
   }
 
+  const kindOf = (sym) => (Dex.isKey(sym) ? 'dex' : 'binance');
+  // Las memecoins vienen siempre de DexScreener; solo son simuladas en el modo demo local.
+  const isDemoData = (sym) => (Dex.isKey(sym) ? settings.demo && !isServer() : isDemo());
+  const liqOf = (sym) => {
+    const m = Dex.isKey(sym) ? state.dexMeta[Dex.mintOf(sym)] : null;
+    return m ? m.liquidityUsd : null;
+  };
+  const parseNum = (v) => {
+    const t = String(v ?? '').trim().replace(',', '.');
+    if (t === '') return null;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : NaN;
+  };
+
+  /** Coste de entrar y salir al mismo precio (comisiones y deslizamiento), en tanto por uno. */
+  function roundTripCost(kind, amount, price, liq) {
+    const b = Paper.buyFill({ kind, amount, price, liquidityUsd: liq });
+    return 1 - Paper.sellFill({ kind, qty: b.qty, price, liquidityUsd: liq }).net / amount;
+  }
+
+  /** Cantidad para arriesgar `riskPct` de la cartera con el stop indicado (sin stop, se cuenta todo como riesgo). */
+  function suggestedAmount(kind, price, liq, stopPct) {
+    const sum = Paper.summary(paper);
+    const riskUsd = (sum.equity * settings.riskPct) / 100;
+    let amount = riskUsd;
+    if (stopPct > 0) {
+      for (let k = 0; k < 3; k++) amount = riskUsd / (stopPct / 100 + roundTripCost(kind, Math.max(1, amount), price, liq));
+    }
+    return { amount: Math.max(0, Math.min(amount, paper.cash)), riskUsd, cappedByCash: amount > paper.cash };
+  }
+
+  function readTicket() {
+    return { amount: parseNum($('t-amount').value), stopPct: parseNum($('t-stop').value), targetPct: parseNum($('t-target').value) };
+  }
+
   function renderPlan() {
     const sym = state.selected;
     const a = state.analysis[sym];
-    if (!a || a.insufficient) {
-      $('ladder').innerHTML = '';
-      $('calc-out').innerHTML = '';
-      $('plan-note').disabled = true;
-      state.planSize = null;
-      $('plan-hint').textContent = '';
-      return;
-    }
-    // Los niveles se calculan sobre el precio actual: es el que pagarías al entrar ahora.
-    const p = Strategy.makePlan(priceOf(sym) ?? a.price, a.values.atr, cfg());
-    const enter = a.signal === 'ENTRAR';
-    $('plan-title').textContent = enter ? 'Plan de operación' : 'Así sería una operación ahora';
-    $('plan-hint').textContent = enter
-      ? 'Niveles calculados sobre el precio actual, con el tamaño típico de las velas (ATR).'
-      : 'La estrategia no recomienda entrar ahora. Esto es solo una referencia de cómo quedarían los niveles con el precio actual.';
-    $('ladder').innerHTML =
-      `<div class="ladder__seg ladder__seg--target" style="flex:${p.rr}"><span>Objetivo</span><span><b>${fmtPrice(p.target)}</b> <span class="ladder__pct">${fmtPct(p.targetPct)}</span></span></div>` +
-      `<div class="ladder__entry"><span>Entrada</span><b>${fmtPrice(p.entry)}</b></div>` +
-      `<div class="ladder__seg ladder__seg--stop" style="flex:1"><span>Stop</span><span><b>${fmtPrice(p.stop)}</b> <span class="ladder__pct">${fmtPct(-p.stopPct)}</span></span></div>`;
+    const price = priceOf(sym);
+    const kind = kindOf(sym);
+    const liq = liqOf(sym);
+    const hasPlan = !!(a && !a.insufficient && !a.noModels && a.values && a.values.atr);
+    const p = hasPlan ? Strategy.makePlan(price ?? a.price, a.values.atr, cfg()) : null;
 
-    const q = quoteOf(sym);
-    const base = baseOf(sym);
-    const sum = accountSummary();
-    const size = Account.sizeNew({
-      capital: settings.capital,
-      riskPct: settings.riskPct,
-      entry: p.entry,
-      stop: p.stop,
-      free: sum.free,
-      openRisk: sum.openRisk,
-      maxOpenRiskPct: account.maxOpenRiskPct,
-      feePct: account.feePct,
-    });
-    state.planSize = size && { symbol: sym, qty: size.qty, entry: p.entry, stop: p.stop, target: p.target };
-    $('plan-note').disabled = !size || !(size.qty > 0);
-    if (!size) {
-      $('calc-out').innerHTML = '<p>Indica un capital y un riesgo mayores que cero en “Mi cuenta”.</p>';
+    if (p) {
+      const enter = a.signal === 'ENTRAR';
+      $('plan-title').textContent = enter ? 'Plan de operación' : 'Así sería una operación ahora';
+      $('plan-hint').textContent = enter
+        ? 'Niveles calculados sobre el precio actual, con el tamaño típico de las velas (ATR).'
+        : 'La estrategia no recomienda entrar ahora. Los niveles son solo una referencia; puedes simular la compra igualmente para ver qué habría pasado.';
+      $('ladder').innerHTML =
+        `<div class="ladder__seg ladder__seg--target" style="flex:${p.rr}"><span>Objetivo</span><span><b>${fmtPrice(p.target)}</b> <span class="ladder__pct">${fmtPct(p.targetPct)}</span></span></div>` +
+        `<div class="ladder__entry"><span>Entrada</span><b>${fmtPrice(p.entry)}</b></div>` +
+        `<div class="ladder__seg ladder__seg--stop" style="flex:1"><span>Stop</span><span><b>${fmtPrice(p.stop)}</b> <span class="ladder__pct">${fmtPct(-p.stopPct)}</span></span></div>`;
+    } else {
+      $('plan-title').textContent = 'Operar';
+      $('plan-hint').textContent = price == null ? 'Esperando el precio de esta moneda…' : 'No hay historia suficiente para calcular niveles con la estrategia. Elige tú el stop y el objetivo.';
+      $('ladder').innerHTML = '';
+    }
+
+    $('ticket-title').textContent = `Comprar ${baseOf(sym)} con dinero ficticio`;
+    // Al cambiar de moneda se rellena la ficha con los niveles del plan (o unos valores típicos).
+    if (state.ticketFor !== sym && price != null) {
+      state.ticketFor = sym;
+      const stop = p ? Math.round(p.stopPct * 10) / 10 : kind === 'dex' ? 25 : 5;
+      const target = p ? Math.round(p.targetPct * 10) / 10 : kind === 'dex' ? 50 : 10;
+      $('t-stop').value = stop;
+      $('t-target').value = target;
+      const sug = suggestedAmount(kind, price, liq, stop);
+      $('t-amount').value = sug.amount >= 1 ? Math.floor(sug.amount) : '';
+      $('t-error').textContent = '';
+    }
+
+    const out = [];
+    const tk = readTicket();
+    $('t-buy').disabled = price == null;
+    state.planSize = null;
+    if (price == null) {
+      $('calc-out').innerHTML = '';
       return;
     }
-    const held = account.positions.filter((x) => x.symbol === sym).length;
-    const netGain = size.actualRisk * p.rr - size.feeCost;
-    const note = {
-      cash: sum.invested > 0
-        ? `Limitado por el dinero libre de tu cuenta (${fmtNum(Math.max(0, sum.free), 2)} ${esc(q)}): arriesgas menos de lo previsto.`
-        : 'El stop está tan cerca que la posición superaría tu capital. Se limita al 100 % (sin apalancamiento), así que arriesgas menos de lo previsto.',
-      'risk-limit': `Limitado para no pasar tu riesgo total máximo (${fmtNum(account.maxOpenRiskPct, 1)} % del capital): arriesgas menos de lo previsto.`,
-      'no-room': `No queda margen: ya tienes abierto todo el riesgo que fijaste como máximo (${fmtNum(account.maxOpenRiskPct, 1)} %). Cantidad recomendada: 0.`,
-    }[size.limitedBy];
-    $('calc-out').innerHTML =
-      (held ? `<p class="calc__warn">Ya tienes ${held === 1 ? 'una posición abierta' : `${held} posiciones abiertas`} en este par. Esta operación sumaría exposición al mismo activo.</p>` : '') +
-      `<p>Cantidad a comprar: <strong>${fmtQty(size.qty)} ${esc(base)}</strong> (${fmtNum(size.notional, 2)} ${esc(q)}, el ${fmtNum(size.pctOfCapital, 0)} % del capital).</p>` +
-      `<p>Si salta el stop pierdes <strong class="neg">${fmtNum(size.actualRisk, 2)} ${esc(q)}</strong> (${fmtNum((size.actualRisk / settings.capital) * 100, 2)} % del capital).</p>` +
-      `<p>Si llega al objetivo ganas <strong class="pos">${fmtNum(netGain, 2)} ${esc(q)}</strong> tras comisiones (${fmtNum(size.actualRisk * p.rr, 2)} antes de ellas).</p>` +
-      (size.qty > 0 ? `<p>Las comisiones de entrar y salir cuestan ${fmtNum(size.feeCost, 2)} ${esc(q)}, el ${fmtNum((size.feeInR || 0) * 100, 0)} % de lo que arriesgas.</p>` : '') +
-      (size.qty > 0 ? `<p>Con esta operación, si saltaran todos tus stops perderías el ${fmtNum(size.openRiskAfterPct, 1)} % del capital.</p>` : '') +
-      (note ? `<p class="calc__warn">${note}</p>` : '');
+    const stopPct = tk.stopPct > 0 && tk.stopPct < 100 ? tk.stopPct : null;
+    const sug = suggestedAmount(kind, price, liq, stopPct);
+    state.planSize = { amount: sug.amount };
+    const sum = Paper.summary(paper);
+    if (tk.amount > 0) {
+      const b = Paper.buyFill({ kind, amount: tk.amount, price, liquidityUsd: liq });
+      const cost = roundTripCost(kind, tk.amount, price, liq);
+      out.push(`<p>Con <strong>${fmtUsd(tk.amount)}</strong> recibirías unas <strong>${fmtQty(b.qty)} ${esc(baseOf(sym))}</strong> a un precio medio de ${fmtPrice(b.fillPrice)} (${fmtPct(b.slip * 100, 2)} sobre el precio actual).</p>`);
+      if (stopPct) {
+        const lossNet = Paper.sellFill({ kind, qty: b.qty, price: price * (1 - stopPct / 100), liquidityUsd: liq }).net - tk.amount;
+        out.push(`<p>Si salta el stop (${fmtPct(-stopPct)}) perderías unos <strong class="neg">${fmtUsd(-lossNet)}</strong>, el ${fmtNum((-lossNet / sum.equity) * 100, 1)} % de tu cartera.</p>`);
+      } else {
+        out.push(`<p class="calc__warn">Sin stop puedes perder los ${fmtUsd(tk.amount)} enteros${kind === 'dex' ? ': muchas memecoins acaban valiendo casi cero' : ''}.</p>`);
+      }
+      if (tk.targetPct > 0) {
+        const gainNet = Paper.sellFill({ kind, qty: b.qty, price: price * (1 + tk.targetPct / 100), liquidityUsd: liq }).net - tk.amount;
+        out.push(`<p>Si llega al objetivo (${fmtPct(tk.targetPct)}) ganarías unos <strong class="pos">${fmtUsd(gainNet)}</strong>, ya descontados los costes.</p>`);
+      }
+      out.push(`<p>Solo entrar y salir te cuesta un ${fmtNum(cost * 100, 2)} % (${fmtUsd(cost * tk.amount)}) en comisiones y deslizamiento.</p>`);
+      if (kind === 'dex' && b.slip > 0.03) out.push(`<p class="calc__warn">Tu compra movería el precio un ${fmtNum(b.slip * 100, 1)} %: para esta liquidez es una cantidad grande.</p>`);
+      if (tk.amount > paper.cash + 1e-9) out.push(`<p class="calc__warn">Solo tienes ${fmtUsd(paper.cash)} disponibles.</p>`);
+    }
+    out.push(`<p class="calc__hint">Para arriesgar el ${fmtNum(settings.riskPct, 1)} % de tu cartera (${fmtUsd(sug.riskUsd)})${stopPct ? ` con un stop del ${fmtNum(stopPct, 1)} %` : ' sin stop'}, la cantidad sugerida es <strong>${fmtUsd(sug.amount)}</strong>${sug.cappedByCash ? ' (limitada por tu dinero disponible)' : ''}.</p>`);
+    const held = paper.trades.filter((t) => t.status === 'open' && t.key === sym).length;
+    if (held) out.push(`<p class="calc__warn">Ya tienes ${held === 1 ? 'una operación abierta' : `${held} operaciones abiertas`} en esta moneda.</p>`);
+    if (kind === 'dex') {
+      const m = state.dexMeta[Dex.mintOf(sym)] || {};
+      if (m.liquidityUsd !== null && m.liquidityUsd < 100000) out.push(`<p class="calc__warn">Liquidez muy baja (${fmtUsd(m.liquidityUsd, true)}): el precio es fácil de manipular y hay riesgo de que los creadores retiren el dinero (rug pull).</p>`);
+      if (m.createdAt && Date.now() - m.createdAt < 72 * 3600e3) out.push(`<p class="calc__warn">Moneda creada hace ${Math.max(1, Math.round((Date.now() - m.createdAt) / 3600e3))} h: las monedas tan nuevas son las más volátiles y las que más se abandonan.</p>`);
+    }
+    $('calc-out').innerHTML = out.join('');
   }
 
-  // ───────────────────────── Mi cuenta ─────────────────────────
+  function buyFromTicket(ev) {
+    ev.preventDefault();
+    const sym = state.selected;
+    const price = priceOf(sym);
+    const tk = readTicket();
+    if (Number.isNaN(tk.amount) || Number.isNaN(tk.stopPct) || Number.isNaN(tk.targetPct)) {
+      $('t-error').textContent = 'Revisa los números: usa solo cifras (con punto o coma decimal).';
+      return;
+    }
+    const r = Paper.open(paper, {
+      id: newId(),
+      key: sym,
+      kind: kindOf(sym),
+      symbol: baseOf(sym),
+      name: Dex.isKey(sym) ? (state.dexMeta[Dex.mintOf(sym)] || {}).name : pretty(sym),
+      amount: tk.amount,
+      price,
+      liquidityUsd: liqOf(sym),
+      stopPct: tk.stopPct,
+      targetPct: tk.targetPct,
+      now: Date.now(),
+    });
+    if (!r.ok) {
+      $('t-error').textContent = r.error;
+      return;
+    }
+    $('t-error').textContent = '';
+    // Con precios simulados cada temporalidad es una serie distinta: la operación solo se sigue con la suya.
+    r.trade.demo = isDemoData(sym);
+    r.trade.interval = settings.interval;
+    savePaper();
+    toast({ signal: 'ENTRAR', title: `Compra simulada: ${fmtUsd(tk.amount)} en ${baseOf(sym)}`, body: `Precio medio ${fmtPrice(r.trade.entryPrice)}. La verás evolucionar en “Mi cartera”.` });
+    renderAll();
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    $('book').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+  }
 
-  const pricesMap = () => Object.fromEntries(account.positions.map((p) => [p.symbol, priceOf(p.symbol)]));
-  const accountSummary = () => Account.summarize(account, settings.capital, pricesMap());
-  const unitOf = () => quoteOf(account.positions.length ? account.positions[0].symbol : settings.symbols[0] || 'BTCUSDT') || 'USDT';
-  const money = (v, d = 2) => (v > 0 ? '+' : v < 0 ? '−' : '') + fmtNum(Math.abs(v), d);
+  // ───────────────────────── Cartera (dinero ficticio) ─────────────────────────
+
   const newId = () => `${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`.slice(0, 20);
+  const REASON = { manual: 'Vendida por ti', stop: 'Saltó el stop', target: 'Objetivo alcanzado' };
 
-  const STATUS_TEXT = {
-    stop: 'Stop alcanzado',
-    target: 'Objetivo alcanzado',
-    'near-stop': 'Cerca del stop',
-    'near-target': 'Cerca del objetivo',
-    ok: 'En curso',
-    unknown: 'Sin precio en vivo',
-  };
-  const SIGNAL_NOTE = {
-    ENTRAR: 'La señal del par sigue siendo de entrada.',
-    ESPERAR: 'La señal del par ha perdido fuerza: revisa si te conviene seguir dentro.',
-    EVITAR: 'La señal del par es ahora Evitar: revisa tu salida.',
-  };
+  function duration(ms) {
+    const m = Math.max(0, Math.round(ms / 60000));
+    if (m < 60) return `${m} min`;
+    if (m < 48 * 60) return `${Math.round(m / 60)} h`;
+    return `${Math.round(m / 1440)} d`;
+  }
 
   /** Situación de la señal de un par para quien ya está dentro: solo "ESPERAR" si la puntuación cayó al umbral de salida. */
   function heldSignal(a) {
@@ -934,34 +1166,61 @@
     return a.score <= Strategy.DEFAULTS.exitScore ? 'ESPERAR' : 'A_FAVOR';
   }
 
-  /** Avisa solo de lo que cambia: una posición que se acerca o toca el stop o el objetivo, o un par con posición que pierde fuerza. */
-  function checkPositions() {
-    if (!account.positions.length) {
-      state.posStatus = {};
-      return;
+  function notifyClose(t) {
+    const win = t.pnl >= 0;
+    const what = t.reason === 'stop' ? 'saltó tu stop' : t.reason === 'target' ? 'objetivo alcanzado' : 'vendida';
+    deliver(
+      { signal: win ? 'ENTRAR' : 'EVITAR', title: `${t.symbol}: ${what}`, body: `Operación simulada cerrada a ${fmtPrice(t.exitPrice)}. Resultado: ${money(t.pnl)} (${fmtPct(t.pnlPct)}).`, symbol: t.key },
+      win ? 'entry' : 'exit',
+      settings.alerts.enabled
+    );
+  }
+
+  /**
+   * Actualiza las operaciones abiertas con los precios y velas que ya hay: extremos alcanzados, stops y objetivos
+   * (también los que se tocaron con la web cerrada, mirando las velas) y avisos si la señal de su moneda pierde fuerza.
+   */
+  function checkTrades() {
+    const open = paper.trades.filter((t) => t.status === 'open');
+    if (!open.length) return;
+    let changed = false;
+    for (const t of open) {
+      if (!!t.demo !== isDemoData(t.key) || (t.demo && t.interval !== settings.interval)) continue; // otra serie de precios
+      const price = priceOf(t.key);
+      const liq = liqOf(t.key);
+      const scan = Paper.scanCandles(t, state.candles[t.key]);
+      if (scan.best !== t.best || scan.worst !== t.worst) {
+        t.best = scan.best;
+        t.worst = scan.worst;
+        changed = true;
+      }
+      if (scan.hit) {
+        Paper.close(paper, t.id, { price: scan.hit.price, liquidityUsd: liq, reason: scan.hit.reason, now: Math.max(t.openedAt, scan.hit.time) });
+        notifyClose(t);
+        changed = true;
+        continue;
+      }
+      if (price != null) {
+        Paper.mark(t, price, liq);
+        changed = true;
+        const hit = Paper.liveHit(t, price);
+        if (hit) {
+          Paper.close(paper, t.id, { price: hit.price, liquidityUsd: liq, reason: hit.reason, now: Date.now() });
+          notifyClose(t);
+        }
+      }
     }
-    const sum = accountSummary();
-    const events = Account.statusChanges(state.posStatus, sum.positions);
-    state.posStatus = Object.fromEntries(sum.positions.map((p) => [p.id, p.status]));
-    const TEXT = {
-      stop: ['EVITAR', 'exit', (n) => `${n}: el precio llegó a tu stop`, 'Si pusiste el stop en el exchange, es posible que ya te haya sacado. Revisa tu cuenta.'],
-      'near-stop': ['ESPERAR', 'exit', (n) => `${n}: cerca del stop`, 'El precio está a punto de tocar tu stop.'],
-      target: ['ENTRAR', 'entry', (n) => `${n}: objetivo alcanzado`, 'El precio llegó a tu objetivo. Valora cerrar la posición o subir el stop.'],
-      'near-target': ['ENTRAR', 'entry', (n) => `${n}: cerca del objetivo`, 'El precio está cerca de tu objetivo.'],
-    };
-    for (const e of events) {
-      const t = TEXT[e.status];
-      if (t) deliver({ signal: t[0], title: t[2](pretty(e.symbol)), body: t[3], symbol: e.symbol }, t[1], settings.alerts.enabled);
-    }
-    const held = account.positions.map((p) => p.symbol);
+    if (changed) savePaper();
+
+    const held = paper.trades.filter((t) => t.status === 'open').map((t) => t.key);
     const current = {};
-    for (const sym of held) {
-      const h = heldSignal(state.analysis[sym]);
-      if (h) current[sym] = h;
+    for (const k of held) {
+      const h = heldSignal(state.analysis[k]);
+      if (h) current[k] = h;
     }
     for (const c of Account.signalChanges(state.posSignal, current, held)) {
       deliver(
-        { signal: c.to, title: `${pretty(c.symbol)}: la señal pasó a ${WORD[c.to] || c.to}`, body: 'Tienes una posición abierta en este par. Revisa si te conviene seguir dentro.', symbol: c.symbol },
+        { signal: c.to, title: `${pretty(c.symbol)}: la señal pasó a ${WORD[c.to] || c.to}`, body: 'Tienes una operación simulada abierta en esta moneda.', symbol: c.symbol },
         c.to === 'EVITAR' ? 'avoid' : 'exit',
         settings.alerts.enabled
       );
@@ -969,204 +1228,221 @@
     state.posSignal = { ...state.posSignal, ...current };
   }
 
-  function renderAccount() {
-    const sum = accountSummary();
-    const u = esc(unitOf());
-    const over = sum.openRiskPct !== null && sum.openRiskPct > sum.maxOpenRiskPct;
-    $('acct-summary').innerHTML =
-      '<dl class="acct__sum">' +
-      `<div><dt>Libre</dt><dd class="${sum.free < 0 ? 'neg' : ''}">${fmtNum(sum.free, 2)} ${u}</dd></div>` +
-      `<div><dt>Invertido</dt><dd>${fmtNum(sum.invested, 2)} <small>(${fmtNum(sum.investedPct ?? 0, 0)} % del capital)</small></dd></div>` +
-      `<div><dt>Resultado abierto</dt><dd class="${sum.pnl > 0 ? 'pos' : sum.pnl < 0 ? 'neg' : ''}">${money(sum.pnl)} ${u} <small>(${fmtPct(sum.pnlPct ?? 0)})</small></dd></div>` +
-      `<div><dt>Si saltan todos los stops</dt><dd class="${over ? 'neg' : ''}">${sum.openRisk > 0 ? '−' : ''}${fmtNum(sum.openRisk, 2)} ${u} <small>(${fmtNum(sum.openRiskPct ?? 0, 1)} % · límite ${fmtNum(sum.maxOpenRiskPct, 1)} %)</small></dd></div>` +
-      '</dl>';
+  const pnlClass = (v) => (v > 0 ? 'pos' : v < 0 ? 'neg' : '');
+  const coinCell = (t) =>
+    `<button type="button" class="book__coin" data-act="select" data-key="${esc(t.key)}">${esc(t.symbol)}</button>` +
+    (t.kind === 'dex' || t.demo ? `<span class="book__chain">${[t.kind === 'dex' ? 'Solana' : '', t.demo ? `datos simulados ${esc(TF_LABEL[t.interval] || '')}` : ''].filter(Boolean).join(' · ')}</span>` : '');
 
-    $('positions').innerHTML = sum.positions
-      .map((e) => {
-        const pos = account.positions.find((x) => x.id === e.id);
-        const a = state.analysis[e.symbol];
-        const h = heldSignal(a);
-        const note = a && a.signal ? SIGNAL_NOTE[h === 'A_FAVOR' ? 'ENTRAR' : h] || '' : '';
-        const q = esc(quoteOf(e.symbol));
-        const resultado =
-          e.pnl === null
-            ? '–'
-            : `<span class="${e.pnl > 0 ? 'pos' : e.pnl < 0 ? 'neg' : ''}">${money(e.pnl)} ${q}</span> <small>(${fmtPct(e.pnlPct)}, ${e.rNow > 0 ? '+' : e.rNow < 0 ? '−' : ''}${fmtNum(Math.abs(e.rNow), 1)} R)</small>`;
-        const stopCell = `${fmtPrice(pos.stop)} <small>${e.status === 'stop' ? '(alcanzado)' : e.toStopPct === null ? '' : `(${fmtPct(-e.toStopPct)})`}</small>`;
-        const targetCell = pos.target ? `${fmtPrice(pos.target)} <small>${e.status === 'target' ? '(alcanzado)' : e.toTargetPct === null ? '' : `(${fmtPct(e.toTargetPct)})`}</small>` : '–';
-        return (
-          `<li class="posrow" data-status="${e.status}">` +
-          `<div class="posrow__head"><button type="button" class="posrow__name" data-act="select" data-id="${esc(e.id)}">${esc(pretty(e.symbol))}</button>` +
-          `<span class="posrow__badge">${STATUS_TEXT[e.status]}</span></div>` +
-          '<dl class="posrow__grid">' +
-          `<div><dt>Cantidad</dt><dd>${fmtQty(pos.qty)} ${esc(baseOf(e.symbol))}</dd></div>` +
-          `<div><dt>Entrada</dt><dd>${fmtPrice(pos.entry)}</dd></div>` +
-          `<div><dt>Ahora</dt><dd>${e.price === null ? '–' : fmtPrice(e.price)}</dd></div>` +
-          `<div><dt>Resultado</dt><dd>${resultado}</dd></div>` +
-          `<div><dt>Stop</dt><dd>${stopCell}</dd></div>` +
-          `<div><dt>Objetivo</dt><dd>${targetCell}</dd></div>` +
-          '</dl>' +
-          (pos.note ? `<p class="posrow__note">${esc(pos.note)}</p>` : '') +
-          (note ? `<p class="posrow__note">${esc(note)}</p>` : '') +
-          `<div class="posrow__actions"><button type="button" class="btn btn--small" data-act="edit" data-id="${esc(e.id)}">Editar</button>` +
-          `<button type="button" class="btn btn--quiet btn--small" data-act="remove" data-id="${esc(e.id)}">Quitar</button></div>` +
-          '</li>'
-        );
-      })
-      .join('');
+  function renderPortfolio() {
+    const sum = Paper.summary(paper);
+    $('book-stats').innerHTML =
+      `<div><dt>Valor de la cartera</dt><dd class="book__big">${fmtUsd(sum.equity)} <small class="${pnlClass(sum.totalPnl)}">${fmtPct(sum.totalPnlPct, 2)}</small></dd></div>` +
+      `<div><dt>Resultado total</dt><dd class="${pnlClass(sum.totalPnl)}">${money(sum.totalPnl)}</dd><dd class="book__sub">cerradas ${money(sum.realized)} · abiertas ${money(sum.unrealized)}</dd></div>` +
+      `<div><dt>Disponible</dt><dd>${fmtUsd(sum.cash)}</dd><dd class="book__sub">de ${fmtUsd(sum.startBalance)} iniciales</dd></div>` +
+      `<div><dt>En operaciones</dt><dd>${fmtUsd(sum.openNet)}</dd><dd class="book__sub">${sum.openCount} abierta${sum.openCount === 1 ? '' : 's'}${sum.openCount ? ` · en riesgo ${fmtUsd(sum.openRisk)}` : ''}</dd></div>` +
+      `<div><dt>Aciertos</dt><dd>${sum.winRate === null ? '–' : `${fmtNum(sum.winRate, 0)} %`}</dd><dd class="book__sub">${sum.wins} ganadas · ${sum.losses} perdidas</dd></div>` +
+      `<div><dt>Costes pagados</dt><dd>${fmtUsd(sum.costs)}</dd><dd class="book__sub">comisiones y deslizamiento</dd></div>`;
 
-    $('acct-warnings').innerHTML = sum.warnings.length
-      ? `<div class="acct__warn">${sum.warnings.map((w) => `<p data-level="${w.level}">${esc(w.text)}</p>`).join('')}</div>`
-      : '';
-    if (!account.positions.length) {
-      $('positions').innerHTML = '';
-      $('acct-warnings').innerHTML = '<div class="acct__warn"><p data-level="info">Sin posiciones abiertas: todo tu capital está libre. Cuando compres, anótalo aquí para ver tu exposición y tu riesgo real.</p></div>';
-    }
-  }
-
-  let editingId = null;
-
-  function openPosDialog(prefill = {}, id = null) {
-    editingId = id;
-    const symbols = [...new Set([...(prefill.symbol ? [prefill.symbol] : []), ...settings.symbols])];
-    $('pos-symbol').innerHTML = symbols.map((s) => `<option value="${esc(s)}">${esc(pretty(s))}</option>`).join('');
-    $('pos-symbol').value = prefill.symbol || state.selected;
-    const put = (el, v) => ($(el).value = v === undefined || v === null ? '' : String(v));
-    put('pos-qty', prefill.qty);
-    put('pos-entry', prefill.entry);
-    put('pos-stop', prefill.stop);
-    put('pos-target', prefill.target);
-    put('pos-note', prefill.note);
-    $('pos-title').textContent = id ? 'Editar posición' : 'Añadir posición';
-    $('pos-error').textContent = '';
-    updatePosPreview();
-    $('pos-dialog').showModal();
-  }
-
-  const readPosForm = () => ({
-    symbol: $('pos-symbol').value,
-    qty: $('pos-qty').value,
-    entry: $('pos-entry').value,
-    stop: $('pos-stop').value,
-    target: $('pos-target').value,
-    note: $('pos-note').value,
-  });
-
-  function updatePosPreview() {
-    const r = Account.parsePosition(readPosForm(), { id: 'preview' });
-    if (!r.ok) {
-      $('pos-preview').textContent = '';
-      return;
-    }
-    const p = r.position;
-    const q = quoteOf(p.symbol);
-    const risk = p.qty * (p.entry - p.stop);
-    $('pos-preview').textContent =
-      `Coste: ${fmtNum(p.qty * p.entry, 2)} ${q}. Si salta el stop pierdes ${fmtNum(risk, 2)} ${q} (${fmtNum((risk / settings.capital) * 100, 2)} % del capital).` +
-      (p.target ? ` Si llega al objetivo ganas ${fmtNum(p.qty * (p.target - p.entry), 2)} ${q}.` : '');
-  }
-
-  function savePosDialog(ev) {
-    ev.preventDefault();
-    const raw = readPosForm();
-    const r = Account.parsePosition(raw, { id: editingId || newId() });
-    if (!r.ok) {
-      $('pos-error').textContent = r.error;
-      return;
-    }
-    if (!editingId && account.positions.length >= Account.MAX_POSITIONS) {
-      $('pos-error').textContent = `Como máximo se pueden anotar ${Account.MAX_POSITIONS} posiciones.`;
-      return;
-    }
-    if (editingId) {
-      const i = account.positions.findIndex((p) => p.id === editingId);
-      if (i < 0) return;
-      account.positions[i] = { ...r.position, openedAt: account.positions[i].openedAt };
+    const open = paper.trades.filter((t) => t.status === 'open');
+    if (!open.length) {
+      $('book-open').innerHTML = '<p class="book__empty">No tienes operaciones abiertas. Elige una moneda de la lista, pon una cantidad de dinero ficticio y pulsa <b>Comprar</b>: aquí verás cómo evoluciona minuto a minuto.</p>';
     } else {
-      account.positions.push({ ...r.position, openedAt: Date.now() });
+      $('book-open').innerHTML =
+        '<table class="book__table"><caption class="sr-only">Operaciones abiertas</caption><thead><tr>' +
+        '<th>Moneda</th><th>Invertido</th><th>Entrada</th><th>Ahora</th><th>Resultado</th><th>Mejor / peor</th><th>Stop / objetivo</th><th>Abierta</th><th></th></tr></thead><tbody>' +
+        open
+          .map((t) => {
+            const v = Paper.valueOf(t);
+            const best = (t.best / t.marketEntry - 1) * 100;
+            const worst = (t.worst / t.marketEntry - 1) * 100;
+            const sl = t.stop === null ? 'sin stop' : `${fmtPrice(t.stop)}${t.lastPrice ? ` <small>(${fmtPct((t.stop / t.lastPrice - 1) * 100)})</small>` : ''}`;
+            const tg = t.target === null ? 'sin objetivo' : `${fmtPrice(t.target)}${t.lastPrice ? ` <small>(${fmtPct((t.target / t.lastPrice - 1) * 100)})</small>` : ''}`;
+            const stale = priceOf(t.key) == null ? ' <small class="neg">sin precio en vivo</small>' : '';
+            return (
+              `<tr><td data-label="Moneda">${coinCell(t)}</td>` +
+              `<td data-label="Invertido">${fmtUsd(t.amount)}</td>` +
+              `<td data-label="Entrada">${fmtPrice(t.entryPrice)}</td>` +
+              `<td data-label="Ahora">${fmtPrice(t.lastPrice)}${stale}</td>` +
+              `<td data-label="Resultado" class="${pnlClass(v && v.pnl)}"><b>${v ? money(v.pnl) : '–'}</b> <small>${v ? fmtPct(v.pnlPct) : ''}</small></td>` +
+              `<td data-label="Mejor / peor"><span class="pos">${fmtPct(best)}</span> / <span class="neg">${fmtPct(worst)}</span></td>` +
+              `<td data-label="Stop / objetivo">${sl}<br>${tg}</td>` +
+              `<td data-label="Abierta">${duration(Date.now() - t.openedAt)}</td>` +
+              `<td><button type="button" class="btn btn--small" data-act="sell" data-id="${esc(t.id)}">Vender</button></td></tr>`
+            );
+          })
+          .join('') +
+        '</tbody></table>';
     }
-    saveAccount();
-    $('pos-dialog').close();
+
+    const closed = paper.trades.filter((t) => t.status === 'closed');
+    $('book-history-title').innerHTML = closed.length
+      ? `Historial: ${closed.length} operaci${closed.length === 1 ? 'ón' : 'ones'} cerrada${closed.length === 1 ? '' : 's'} · <span class="${pnlClass(sum.realized)}">${money(sum.realized)}</span>`
+      : 'Historial: todavía no has cerrado ninguna operación';
+    $('book-history').innerHTML = closed.length
+      ? '<table class="book__table"><caption class="sr-only">Operaciones cerradas</caption><thead><tr>' +
+        '<th>Moneda</th><th>Invertido</th><th>Entrada → salida</th><th>Motivo</th><th>Resultado</th><th>Si la hubieras mantenido</th><th>Duración</th></tr></thead><tbody>' +
+        closed
+          .slice(0, 100)
+          .map((t) => {
+            const h = Paper.ifHeld(t, priceOf(t.key), liqOf(t.key) ?? t.lastLiq);
+            return (
+              `<tr><td data-label="Moneda">${coinCell(t)}</td>` +
+              `<td data-label="Invertido">${fmtUsd(t.amount)}</td>` +
+              `<td data-label="Entrada → salida">${fmtPrice(t.entryPrice)} → ${fmtPrice(t.exitPrice)}</td>` +
+              `<td data-label="Motivo">${REASON[t.reason] || t.reason}</td>` +
+              `<td data-label="Resultado" class="${pnlClass(t.pnl)}"><b>${money(t.pnl)}</b> <small>${fmtPct(t.pnlPct)}</small></td>` +
+              `<td data-label="Si la hubieras mantenido">${h ? `<span class="${pnlClass(h.pnl)}">${money(h.pnl)}</span> <small>hoy</small>` : '–'}</td>` +
+              `<td data-label="Duración">${duration(t.closedAt - t.openedAt)}</td></tr>`
+            );
+          })
+          .join('') +
+        '</tbody></table><div class="book__tools"><button type="button" class="btn btn--quiet btn--small" id="book-clear">Borrar historial</button></div>'
+      : '';
+  }
+
+  function sellTrade(id) {
+    const t = paper.trades.find((x) => x.id === id && x.status === 'open');
+    if (!t) return;
+    const price = priceOf(t.key) ?? t.lastPrice;
+    if (price == null) return toast({ signal: 'ESPERAR', title: 'Sin precio', body: 'Todavía no hay precio de esta moneda.' });
+    const v = Paper.valueOf(t, price, liqOf(t.key) ?? t.lastLiq);
+    if (!confirm(`¿Vender ${t.symbol}? Recibirías unos ${fmtUsd(v.net)} (${money(v.pnl)}).`)) return;
+    Paper.close(paper, id, { price, liquidityUsd: liqOf(t.key) ?? t.lastLiq, reason: 'manual', now: Date.now() });
+    savePaper();
+    notifyClose(t);
     renderAll();
   }
 
-  function exportAccount() {
-    const data = { app: 'radar-trading', version: 1, savedAt: new Date().toISOString(), capital: settings.capital, riskPct: settings.riskPct, account };
+  function exportPaper() {
+    const data = { app: 'radar-trading', kind: 'paper', version: 1, savedAt: new Date().toISOString(), paper };
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `radar-cuenta-${data.savedAt.slice(0, 10)}.json`;
+    a.download = `radar-cartera-${data.savedAt.slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function importAccount(file) {
+  async function importPaper(file) {
     const info = (title, body) => toast({ signal: 'ESPERAR', title, body });
     if (!file) return;
-    if (file.size > 200 * 1024) return info('No se pudo cargar la copia', 'El archivo es demasiado grande.');
+    if (file.size > 2 * 1024 * 1024) return info('No se pudo cargar la copia', 'El archivo es demasiado grande.');
     try {
       const data = JSON.parse(await file.text());
-      if (!data || data.app !== 'radar-trading' || data.version !== 1 || typeof data.account !== 'object') throw new Error('formato');
-      if (account.positions.length && !confirm('Esto sustituye tus posiciones y tu capital actuales por los de la copia. ¿Continuar?')) return;
-      Object.assign(account, Account.sanitize(data.account));
-      settings.capital = num(data.capital, 1, 1e9, settings.capital);
-      settings.riskPct = num(data.riskPct, 0.1, 10, settings.riskPct);
-      saveSettings();
-      saveAccount();
-      state.posStatus = {};
-      renderInputs();
+      if (!data || data.app !== 'radar-trading' || data.kind !== 'paper' || !data.paper || data.paper.version !== Paper.VERSION) throw new Error('formato');
+      if (paper.trades.length && !confirm('Esto sustituye tu cartera actual por la de la copia. ¿Continuar?')) return;
+      paper = Paper.sanitize(data.paper);
+      savePaper();
+      state.posSignal = {};
       renderAll();
-      info('Copia cargada', `${account.positions.length} posición(es) recuperada(s).`);
+      info('Copia cargada', `${paper.trades.length} operación(es) recuperada(s).`);
     } catch (_) {
-      info('No se pudo cargar la copia', 'El archivo no es una copia válida de Radar de trading.');
+      info('No se pudo cargar la copia', 'El archivo no es una copia válida de la cartera.');
     }
   }
 
-  function bindAccount() {
-    $('pos-add').addEventListener('click', () => openPosDialog({ symbol: state.selected }));
-    $('pos-close').addEventListener('click', () => $('pos-dialog').close());
-    $('pos-cancel').addEventListener('click', () => $('pos-dialog').close());
-    $('pos-dialog').addEventListener('click', (ev) => {
-      if (ev.target === $('pos-dialog')) $('pos-dialog').close();
-    });
-    $('pos-form').addEventListener('submit', savePosDialog);
-    $('pos-form').addEventListener('input', updatePosPreview);
-    $('plan-note').addEventListener('click', () => {
-      const z = state.planSize;
-      if (!z || !(z.qty > 0)) return;
-      const round = (v) => Number(v.toPrecision(6));
-      openPosDialog({ symbol: z.symbol, qty: round(z.qty), entry: round(z.entry), stop: round(z.stop), target: round(z.target), note: 'Ajusta con lo que realmente pagaste' });
-    });
-    $('positions').addEventListener('click', (ev) => {
-      const b = ev.target.closest('[data-act]');
-      if (!b) return;
-      const pos = account.positions.find((p) => p.id === b.dataset.id);
-      if (!pos) return;
-      if (b.dataset.act === 'select') {
-        if (settings.symbols.includes(pos.symbol)) select(pos.symbol);
-      } else if (b.dataset.act === 'edit') {
-        openPosDialog(pos, pos.id);
-      } else if (b.dataset.act === 'remove' && confirm(`¿Quitar la posición de ${pretty(pos.symbol)} de la lista? Esto no cierra nada en tu exchange.`)) {
-        account.positions = account.positions.filter((p) => p.id !== pos.id);
-        saveAccount();
-        renderAll();
-      }
-    });
-    $('acct-export').addEventListener('click', exportAccount);
-    $('acct-import').addEventListener('click', () => $('acct-file').click());
-    $('acct-file').addEventListener('change', () => {
-      importAccount($('acct-file').files[0]);
-      $('acct-file').value = '';
-    });
-    $('btn-logout').addEventListener('click', async () => {
-      try {
-        await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      } finally {
-        location.reload();
-      }
-    });
+  function resetPaper() {
+    const raw = prompt('¿Con cuánto dinero ficticio quieres empezar? Se borrarán todas las operaciones.', String(paper.startBalance));
+    if (raw === null) return;
+    const n = parseNum(raw);
+    if (!(n >= 10 && n <= 1e9)) return toast({ signal: 'ESPERAR', title: 'Cantidad no válida', body: 'Escribe una cantidad entre 10 y 1.000.000.000.' });
+    paper = Paper.create(n);
+    savePaper();
+    state.posSignal = {};
+    state.ticketFor = null;
+    renderAll();
+  }
+
+  // ───────────────────────── Memecoins: búsqueda y lista ─────────────────────────
+
+  async function searchDex(ev) {
+    ev.preventDefault();
+    const q = $('dex-q').value.trim();
+    const el = $('dex-results');
+    if (q.length < 2) return;
+    el.innerHTML = '<li class="dexsearch__msg">Buscando…</li>';
+    try {
+      state.dexResults = await Dex.search(q);
+    } catch (e) {
+      el.innerHTML = `<li class="dexsearch__msg">${esc(e.message)}.</li>`;
+      return;
+    }
+    renderDexResults();
+  }
+
+  function renderDexResults() {
+    const el = $('dex-results');
+    if (!state.dexResults.length) {
+      el.innerHTML = '<li class="dexsearch__msg">No hay resultados en Solana.</li>';
+      return;
+    }
+    el.innerHTML = state.dexResults
+      .map((r) => {
+        const have = settings.dex.some((t) => t.mint === r.mint);
+        const age = r.createdAt ? duration(Date.now() - r.createdAt) : '?';
+        const low = r.liquidityUsd !== null && r.liquidityUsd < 100000;
+        return (
+          `<li class="dexsearch__item"><div><b>${esc(r.symbol)}</b> <span class="dexsearch__name">${esc(r.name)}</span>` +
+          `<div class="dexsearch__meta">${fmtPrice(r.priceUsd)} · liquidez <span class="${low ? 'neg' : ''}">${fmtUsd(r.liquidityUsd, true)}</span> · ${esc(age)} · <code title="${esc(r.mint)}">${esc(r.mint.slice(0, 4))}…${esc(r.mint.slice(-4))}</code></div></div>` +
+          `<button type="button" class="btn btn--small" data-add-dex="${esc(r.mint)}" ${have ? 'disabled' : ''}>${have ? 'En la lista' : 'Añadir'}</button></li>`
+        );
+      })
+      .join('');
+  }
+
+  function addDex(mint) {
+    const r = state.dexResults.find((x) => x.mint === mint);
+    if (!r || settings.dex.some((t) => t.mint === mint)) return;
+    if (settings.dex.length >= MAX_DEX) return toast({ signal: 'ESPERAR', title: 'Lista llena', body: `Como máximo ${MAX_DEX} memecoins. Quita alguna antes.` });
+    settings.dex.push({ mint, symbol: r.symbol });
+    state.dexMeta[mint] = r;
+    saveSettings();
+    renderDexResults();
+    select(Dex.keyOf(mint));
+    renderBoard();
+    refreshDex({ full: false, generation: state.generation }).then(() => analyzeAll({ withAlerts: false, generation: state.generation, symbols: [Dex.keyOf(mint)] })).then(renderAll, () => {});
+  }
+
+  function removeDex(key) {
+    const mint = Dex.mintOf(key);
+    if (paper.trades.some((t) => t.status === 'open' && t.key === key)) {
+      return toast({ signal: 'ESPERAR', title: 'Tiene una operación abierta', body: 'Véndela antes de quitar la moneda de la lista.' });
+    }
+    settings.dex = settings.dex.filter((t) => t.mint !== mint);
+    delete state.candles[key];
+    delete state.analysis[key];
+    delete state.errors[key];
+    if (state.selected === key) {
+      state.selected = settings.symbols[0];
+      settings.selected = state.selected;
+      clearBacktest();
+    }
+    saveSettings();
+    renderAll();
+  }
+
+  function dexInfoHTML(sym) {
+    const m = state.dexMeta[Dex.mintOf(sym)];
+    const mint = Dex.mintOf(sym);
+    const expected = Dex.DEFAULT_TOKENS.find((t) => t.mint === mint);
+    const mismatch = expected && m && m.symbol.toUpperCase() !== expected.symbol.toUpperCase();
+    return (
+      '<div class="dexinfo">' +
+      (m && !m.demo
+        ? `<dl class="facts">` +
+          `<div><dt>Liquidez</dt><dd class="${m.liquidityUsd !== null && m.liquidityUsd < 100000 ? 'neg' : ''}">${fmtUsd(m.liquidityUsd, true)}</dd></div>` +
+          `<div><dt>Capitalización</dt><dd>${fmtUsd(m.marketCap, true)}</dd></div>` +
+          `<div><dt>Volumen 24 h</dt><dd>${fmtUsd(m.volume24, true)}</dd></div>` +
+          `<div><dt>Creada</dt><dd>${m.createdAt ? `hace ${duration(Date.now() - m.createdAt)}` : '–'}</dd></div>` +
+          `</dl>`
+        : '') +
+      (mismatch ? `<p class="calc__warn">DexScreener devuelve el símbolo ${esc(m.symbol)} para este contrato, no ${esc(expected.symbol)}. Comprueba el contrato antes de fiarte.</p>` : '') +
+      `<p class="dexinfo__links">Contrato <code>${esc(mint)}</code>` +
+      (m && m.url ? ` · <a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Ver en DexScreener</a>` : '') +
+      ` · <button type="button" class="btn btn--quiet btn--small" data-dex-remove="${esc(sym)}">Quitar de la lista</button></p></div>`
+    );
   }
 
   // ───────────────────────── Gráfico ─────────────────────────
@@ -1383,10 +1659,7 @@
   }
 
   function renderInputs() {
-    $('capital').value = settings.capital;
     $('risk').value = settings.riskPct;
-    $('risk-max').value = account.maxOpenRiskPct;
-    $('fee').value = account.feePct;
     $('btn-logout').hidden = !(state.server && state.server.auth);
     $('opt-ma').checked = settings.view.ma;
     $('opt-bb').checked = settings.view.bb;
@@ -1405,8 +1678,8 @@
     renderHero();
     renderModels();
     renderFactors();
-    checkPositions();
-    renderAccount();
+    checkTrades();
+    renderPortfolio();
     renderPlan();
     renderChart();
     renderLog();
@@ -1441,9 +1714,10 @@
       settings.selected = state.selected;
       clearBacktest();
     }
-    for (const k of Object.keys(state.candles)) if (!settings.symbols.includes(k)) delete state.candles[k];
-    for (const k of Object.keys(state.analysis)) if (!settings.symbols.includes(k)) delete state.analysis[k];
-    for (const k of Object.keys(state.errors)) if (!settings.symbols.includes(k)) delete state.errors[k];
+    const keep = allSymbols();
+    for (const k of Object.keys(state.candles)) if (!keep.includes(k)) delete state.candles[k];
+    for (const k of Object.keys(state.analysis)) if (!keep.includes(k)) delete state.analysis[k];
+    for (const k of Object.keys(state.errors)) if (!keep.includes(k)) delete state.errors[k];
     saveSettings();
     renderSettingsDialog();
     renderBoard();
@@ -1572,6 +1846,8 @@
     state.errors = {};
     state.alertState = {};
     state.live = {};
+    state.dexCandlesAt = {};
+    state.dexLoaded = false;
     state.connection = { state: 'idle', details: [] };
     clearBacktest();
   }
@@ -1590,7 +1866,7 @@
     renderFactors();
     renderPlan();
     renderChart();
-    if (isServer()) {
+    if (isServer() && !Dex.isKey(sym)) {
       loadServerCandles(sym, state.generation)
         .then(() => {
           if (state.selected === sym) {
@@ -1606,12 +1882,60 @@
     }
   }
 
+  function bindPaper() {
+    $('ticket').addEventListener('submit', buyFromTicket);
+    $('ticket').addEventListener('input', (ev) => {
+      if (ev.target.id !== 'risk') renderPlan();
+    });
+    $('t-suggest').addEventListener('click', () => {
+      if (state.planSize && state.planSize.amount >= 1) {
+        $('t-amount').value = Math.floor(state.planSize.amount);
+        renderPlan();
+      }
+    });
+    $('book').addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-act], #book-clear');
+      if (!b) return;
+      if (b.id === 'book-clear') {
+        if (!confirm('¿Borrar el historial de operaciones cerradas? Las abiertas se mantienen.')) return;
+        paper.trades = paper.trades.filter((t) => t.status === 'open');
+        savePaper();
+        renderPortfolio();
+      } else if (b.dataset.act === 'sell') sellTrade(b.dataset.id);
+      else if (b.dataset.act === 'select' && allSymbols().includes(b.dataset.key)) select(b.dataset.key);
+    });
+    $('book-export').addEventListener('click', exportPaper);
+    $('book-import').addEventListener('click', () => $('book-file').click());
+    $('book-file').addEventListener('change', () => {
+      importPaper($('book-file').files[0]);
+      $('book-file').value = '';
+    });
+    $('book-reset').addEventListener('click', resetPaper);
+    $('dex-form').addEventListener('submit', searchDex);
+    $('dex-results').addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-add-dex]');
+      if (b) addDex(b.dataset.addDex);
+    });
+    $('hero').addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-dex-remove]');
+      if (b) removeDex(b.dataset.dexRemove);
+    });
+    $('btn-logout').addEventListener('click', async () => {
+      try {
+        await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      } finally {
+        location.reload();
+      }
+    });
+  }
+
   function bind() {
     $('rows').addEventListener('click', (ev) => {
       const rm = ev.target.closest('[data-remove]');
       if (rm) {
         ev.stopPropagation();
-        setSymbols(settings.symbols.filter((s) => s !== rm.dataset.remove));
+        if (Dex.isKey(rm.dataset.remove)) removeDex(rm.dataset.remove);
+        else setSymbols(settings.symbols.filter((s) => s !== rm.dataset.remove));
         return;
       }
       const row = ev.target.closest('[data-symbol]');
@@ -1639,29 +1963,12 @@
       if (ev.target === $('settings')) $('settings').close();
     });
 
-    $('capital').addEventListener('input', () => {
-      settings.capital = num($('capital').value, 1, 1e9, settings.capital);
-      saveSettings();
-      renderAccount();
-      renderPlan();
-    });
     $('risk').addEventListener('input', () => {
       settings.riskPct = num($('risk').value, 0.1, 10, settings.riskPct);
       saveSettings();
       renderPlan();
     });
-    $('risk-max').addEventListener('input', () => {
-      account.maxOpenRiskPct = num($('risk-max').value, 0.5, 100, account.maxOpenRiskPct);
-      saveAccount();
-      renderAccount();
-      renderPlan();
-    });
-    $('fee').addEventListener('input', () => {
-      account.feePct = num($('fee').value, 0, 2, account.feePct);
-      saveAccount();
-      renderPlan();
-    });
-    bindAccount();
+    bindPaper();
 
     $('opt-ma').addEventListener('change', () => {
       settings.view.ma = $('opt-ma').checked;

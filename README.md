@@ -92,9 +92,22 @@ La señal se calcula siempre sobre la **última vela cerrada**, nunca sobre la q
 
 La app también te dice cuántas velas lleva activa la señal: cuanto más antigua, menos recorrido suele quedar.
 
-## Mi cuenta
+## Mi cartera (dinero ficticio)
 
-Panel para anotar tu capital y tus posiciones abiertas (par, cantidad, entrada, **stop obligatorio** y objetivo). Calcula lo que tienes libre, lo invertido, el resultado en vivo y cuánto perderías si saltaran todos los stops; avisa cuando una posición se acerca al stop o al objetivo, o cuando la señal de su par pierde fuerza; y el tamaño de cada operación nueva tiene en cuenta tu dinero libre, el riesgo que ya tienes abierto y las comisiones. Los datos se guardan solo en tu navegador (con "Guardar copia" y "Cargar copia"). La web no opera por ti.
+Todo en una pantalla: arriba tu cartera simulada (empieza con 10 000 $ ficticios) y debajo los mercados, el gráfico y la ficha de compra.
+
+- Eliges una moneda, pones cuánto dinero ficticio quieres invertir, un stop y un objetivo (opcionales) y pulsas **Comprar**. La operación aparece en "Mi cartera" y se actualiza con el precio real: resultado en dólares y en %, su mejor y su peor momento, distancia al stop y al objetivo.
+- **Costes realistas:** en Binance, 0,1 % de comisión por lado y un pequeño deslizamiento; en memecoins de Solana, 1 % por lado (pool y bot de trading) y el impacto en el precio según la liquidez del par (como una pool real de producto constante). Una compra grande en una moneda con poca liquidez sale cara, igual que en la realidad.
+- **Stop y objetivo automáticos:** se comprueban con el precio en vivo y con las velas, también lo que pasó mientras la web estaba cerrada. Si el precio salta por debajo del stop, se vende al precio real, peor que el stop.
+- **Historial:** cada operación cerrada con su resultado, el motivo y cuánto valdría hoy si la hubieras mantenido.
+- La cantidad sugerida arriesga el % de la cartera que elijas. Se guarda solo en tu navegador ("Guardar copia" y "Cargar copia").
+
+### Monedas
+
+- **Binance:** las principales y las memecoins que cotizan allí (PEPE, SHIB, BONK, WIF, FLOKI, PENGU, TRUMP, PNUT…).
+- **Memecoins de Solana (DEX):** las que no están en Binance, como FARTCOIN, POPCAT, MEW, GOAT, MOODENG o CHILLGUY, con datos de DexScreener (precio y liquidez) y GeckoTerminal (velas). El buscador añade cualquier otra por nombre o **contrato**: si sigues a un trader, pega el contrato que comparta, porque hay muchas copias con el mismo nombre. Las monedas con poca liquidez o recién creadas muestran un aviso.
+
+`node tools/check-connectivity.js` comprueba desde tu ordenador que Binance, DexScreener y GeckoTerminal responden y que cada contrato de la lista es la moneda que dice ser.
 
 Con `APP_PASSWORD` definida en el servidor, la web pide contraseña (ver `docs/SERVIDOR.md`).
 
@@ -136,7 +149,9 @@ Todo se guarda en tu navegador (`localStorage`): pares vigilados (hasta 20, pued
 index.html          Página
 css/style.css       Estilos (claro y oscuro automáticos)
 js/indicators.js    EMA, RSI, MACD, Bollinger, ATR, ADX
-js/account.js       Mi cuenta: posiciones, exposición, riesgo y tamaño de las operaciones
+js/paper.js         Cartera de dinero ficticio: compras, ventas, costes, stops y estadísticas
+js/dex.js           Memecoins de Solana: DexScreener (precio, búsqueda) y GeckoTerminal (velas)
+js/account.js       Cálculos de riesgo y tamaño de posición (se reutilizarán al conectar una cuenta real)
 server/auth.js      Contraseña de acceso (cookie firmada y freno a intentos)
 js/strategy.js      Reglas de tendencia, filtros de riesgo, decisión, plan, simulador, lógica de avisos
 js/features.js      Features y etiquetas para modelos (versionadas)

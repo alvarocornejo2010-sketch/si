@@ -7,8 +7,12 @@
 // en el servidor donde vaya a vivir la app: Binance bloquea por ubicación de la IP (HTTP 451) y
 // los servidores en la nube a veces usan IP que Binance considera restringidas.
 //
+// También comprueba DexScreener y GeckoTerminal (memecoins de Solana) y que cada contrato de la lista de la web
+// devuelve la moneda esperada.
+//
 // Devuelve código 0 si al menos una dirección de Binance responde, y 2 si ninguna lo hace.
 const MarketData = require('../js/data.js');
+const Dex = require('../js/dex.js');
 
 const TIMEOUT_MS = 8000;
 const isArr = Array.isArray;
@@ -52,6 +56,28 @@ function alternativeChecks() {
   ];
 }
 
+// Memecoins de Solana: DexScreener (precio y liquidez) para cada contrato de la lista, y GeckoTerminal (velas).
+function memecoinChecks() {
+  const checks = Dex.DEFAULT_TOKENS.map((t) => ({
+    group: 'memecoins',
+    name: `DexScreener ${t.symbol}`,
+    url: `https://api.dexscreener.com/tokens/v1/solana/${t.mint}`,
+    okNote: 'precio y liquidez OK, el contrato es esa moneda',
+    valid: (j) => {
+      const best = Dex.bestByMint(isArr(j) ? j : j && j.pairs, [t.mint])[t.mint];
+      return !!best && best.symbol.toUpperCase() === t.symbol.toUpperCase();
+    },
+  }));
+  checks.push({
+    group: 'memecoins',
+    name: 'GeckoTerminal',
+    url: `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${Dex.DEFAULT_TOKENS[0].mint}/pools`,
+    okNote: 'responde (velas de memecoins)',
+    valid: (j) => j && isArr(j.data) && j.data.length > 0 && j.data[0].attributes && typeof j.data[0].attributes.address === 'string',
+  });
+  return checks;
+}
+
 const STATUS_NOTES = {
   451: 'bloqueado por ubicación (HTTP 451)',
   403: 'acceso denegado (HTTP 403): suele ser bloqueo por IP o región',
@@ -77,7 +103,7 @@ async function checkOne(check, fetchImpl, timeoutMs) {
         /* cuerpo no JSON */
       }
       out.ok = !!check.valid(json);
-      out.note = out.ok ? 'devuelve velas' : 'responde, pero con un formato inesperado';
+      out.note = out.ok ? check.okNote || 'devuelve velas' : check.group === 'memecoins' ? 'responde, pero sin esa moneda o con otro símbolo' : 'responde, pero con un formato inesperado';
     }
   } catch (e) {
     out.note = e && e.name === 'AbortError' ? `sin respuesta en ${timeoutMs / 1000} s` : `sin conexión (${(e && e.cause && e.cause.code) || (e && e.message) || 'error'})`;
@@ -89,7 +115,7 @@ async function checkOne(check, fetchImpl, timeoutMs) {
 }
 
 async function runChecks({ fetch: fetchImpl = globalThis.fetch, timeoutMs = TIMEOUT_MS } = {}) {
-  const checks = [...binanceChecks(), ...alternativeChecks()];
+  const checks = [...binanceChecks(), ...alternativeChecks(), ...memecoinChecks()];
   return Promise.all(checks.map((c) => checkOne(c, fetchImpl, timeoutMs)));
 }
 
@@ -117,16 +143,28 @@ function summarize(results) {
     }
   }
   lines.push(okAlt.length ? `Alternativas que responden: ${okAlt.join(', ')}.` : 'Ninguna de las alternativas de prueba responde.');
+  const meme = results.filter((r) => r.group === 'memecoins');
+  if (meme.length) {
+    const dex = meme.filter((r) => r.name.startsWith('DexScreener'));
+    const gecko = meme.find((r) => r.name === 'GeckoTerminal');
+    const bad = dex.filter((r) => !r.ok && r.status === 200).map((r) => r.name.replace('DexScreener ', ''));
+    if (dex.every((r) => r.status === null)) lines.push('DexScreener no responde: la web no podrá mostrar memecoins de Solana desde esta red.');
+    else lines.push(`Memecoins: ${dex.filter((r) => r.ok).length} de ${dex.length} contratos verificados en DexScreener.${bad.length ? ` Revisa: ${bad.join(', ')}.` : ''}`);
+    if (gecko && !gecko.ok) lines.push('GeckoTerminal no responde bien: las memecoins tendrán precio, pero no gráfico ni análisis.');
+  }
   return { code, lines };
 }
 
 function format(results) {
   const pad = (s, n) => String(s).padEnd(n);
   const rows = results.map((r) => `  ${r.ok ? 'OK ' : 'NO '} ${pad(r.name, 26)} ${pad(r.status ?? '-', 4)} ${pad(`${r.ms} ms`, 9)} ${r.note}`);
-  return ['Binance', ...rows.filter((_, i) => results[i].group === 'binance'), '', 'Alternativas (solo diagnóstico)', ...rows.filter((_, i) => results[i].group !== 'binance')].join('\n');
+  const of = (g) => rows.filter((_, i) => results[i].group === g);
+  const out = ['Binance', ...of('binance'), '', 'Alternativas (solo diagnóstico)', ...of('alternativa')];
+  if (of('memecoins').length) out.push('', 'Memecoins de Solana', ...of('memecoins'));
+  return out.join('\n');
 }
 
-module.exports = { runChecks, summarize, format, binanceChecks, alternativeChecks };
+module.exports = { runChecks, summarize, format, binanceChecks, alternativeChecks, memecoinChecks };
 
 if (require.main === module) {
   runChecks().then((results) => {

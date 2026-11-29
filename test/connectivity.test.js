@@ -81,3 +81,29 @@ test('una dirección que no contesta a tiempo se marca como tal y no bloquea al 
   assert.match(vision.note, /sin respuesta/);
   assert.ok(results.find((r) => r.name === COM).ok);
 });
+
+test('memecoins: verifica cada contrato en DexScreener (símbolo incluido) y GeckoTerminal', async () => {
+  const Dex = require('../js/dex.js');
+  const POOL = 'Bzc9NZfMqkXR6fz1DBph7BDf9BroyEf6pnzESP7v5iiw';
+  const pairOf = (mint, symbol) => [{ chainId: 'solana', pairAddress: POOL, baseToken: { address: mint, symbol }, priceUsd: '1', liquidity: { usd: 1e6 } }];
+  const [first, second] = Dex.DEFAULT_TOKENS;
+  const results = await runChecks({
+    fetch: fakeFetch({
+      'api.dexscreener.com': (url) => {
+        const mint = url.split('/').pop();
+        if (mint === second.mint) return ok(pairOf(mint, 'COPIA')); // otro símbolo: no se da por buena
+        const t = Dex.DEFAULT_TOKENS.find((x) => x.mint === mint);
+        return ok(pairOf(mint, t.symbol.toLowerCase()));
+      },
+      'api.geckoterminal.com': ok({ data: [{ attributes: { address: POOL } }] }),
+    }),
+  });
+  const meme = results.filter((r) => r.group === 'memecoins');
+  assert.equal(meme.length, Dex.DEFAULT_TOKENS.length + 1);
+  assert.equal(meme.find((r) => r.name === `DexScreener ${first.symbol}`).ok, true);
+  assert.equal(meme.find((r) => r.name === `DexScreener ${second.symbol}`).ok, false);
+  assert.equal(meme.find((r) => r.name === 'GeckoTerminal').ok, true);
+  const { lines } = summarize(results);
+  assert.ok(lines.some((l) => l.includes(`${Dex.DEFAULT_TOKENS.length - 1} de ${Dex.DEFAULT_TOKENS.length} contratos`) && l.includes(second.symbol)), lines.join('\n'));
+  assert.match(format(results), /Memecoins de Solana/);
+});

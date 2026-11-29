@@ -139,7 +139,7 @@ Al arrancar descarga las velas, analiza la última vela cerrada de cada par y qu
 | `PORT` | `8080` | Puerto (Render lo define solo) |
 | `HOST` | `127.0.0.1` (`0.0.0.0` en Render) | Interfaz en la que escucha |
 | `DATA_DIR` | `./data` | Carpeta de la base de datos SQLite. En Render, el disco persistente |
-| `SYMBOLS` | BTC, ETH, SOL, BNB, XRP, ADA, DOGE, LINK (contra USDT) | Pares a vigilar, separados por comas (máximo 30) |
+| `SYMBOLS` | BTC, ETH, SOL, BNB, XRP, ADA, DOGE, LINK, AVAX, SUI, PEPE, SHIB, BONK, WIF, FLOKI, PENGU, TRUMP, PNUT (contra USDT) | Pares a vigilar, separados por comas (máximo 30) |
 | `INTERVALS` | `1h` | Temporalidades: `15m`, `1h`, `4h`, `1d` |
 | `DATA_SOURCE` | `binance` | `binance` o `demo` (precios simulados) |
 | `ENTER_SCORE`, `ATR_STOP`, `ATR_TARGET` | `45`, `1.5`, `3` | Umbral de entrada y distancias de stop y objetivo |
@@ -184,7 +184,7 @@ Sin `APP_PASSWORD` la web y la API son públicas (el servidor lo avisa en el reg
 - Freno a la fuerza bruta: 5 fallos por dirección y 40 en total cada 15 minutos; después, `429` con `Retry-After`.
 - La contraseña se compara en tiempo constante y nunca aparece en la API ni en los registros.
 
-Los datos de "Mi cuenta" (capital y posiciones) se guardan **solo en el navegador**, no en el servidor.
+La cartera de dinero ficticio se guarda **solo en el navegador**, no en el servidor. Las memecoins de Solana (DEX) tampoco pasan por el servidor: la web consulta directamente DexScreener y GeckoTerminal.
 
 ### Qué se guarda
 
